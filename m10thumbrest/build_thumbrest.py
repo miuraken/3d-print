@@ -1,0 +1,1284 @@
+#!/usr/bin/env python3
+"""
+Watertight, 100% manifold STL generator for the Leica M10/M11 Folding Thumbrest.
+Screw-Free Bayonet Lock + Glue-in Lock Plug Design:
+  - Base (thumbrest_base_mod.stl):
+      * Keyhole pivot at (X=38.00, Z=13.40): Φ4.30mm bore + two opposite 26° keyway notches (90° & 270°)
+        through upper web (Y=-6.00..-4.90), opening into a Φ6.90mm recessed circular bayonet track (Y=-4.90..-4.00).
+      * Extended arc stopper slot (R=5.40mm, W=2.00mm): 193° (assembly end) to 324° (unfolded stop).
+      * Preserves 100% exact original hotshoe dimensions from thumbrest.stl.
+  - Lever (thumbrest_lever.stl):
+      * 100% flat top (Y=-10.85mm, hub 4.70mm, tip 4.20mm) for direct bed printing.
+      * Φ4.00mm shaft with two opposite 22° bayonet locking tabs (r=3.25mm, Y=-4.75..-4.15)
+        aligned with the keyhole ONLY at the -28° assembly angle (pin at 193°).
+      * Φ1.80mm stopper pin at R=5.40mm, 221° (0° folded).
+  - Lock Plug (thumbrest_lock_plug.stl):
+      * Glue-in arc plug filling the 193°..201.6° assembly zone of the arc slot after twisting the lever
+        into the 0°..103° operating zone, permanently preventing rotation back to the -28° release angle.
+"""
+
+import struct
+import math
+from collections import defaultdict, Counter
+
+PIVOT_X = 38.00
+PIVOT_Z = 13.40
+
+SHELF_DY = 0.55         # Lower the right shelf + lever + lock plug by +0.55mm (+Y) to sit flush on camera top plate
+SHELF_Y_TOP = round(-6.00 + SHELF_DY, 4)   # -5.45
+SHELF_Y_BOT = round(-4.00 + SHELF_DY, 4)   # -3.45
+
+# Reinforced Bayonet Lock dimensions (parallel-sided lugs, notches rotated to 0°/180° away from arc slot!)
+BORE_R = 2.40           # Φ4.80mm pivot bore in upper web (for sturdy Φ4.50mm shaft)
+TRACK_R = 3.45          # Φ6.90mm recessed circular bayonet track (Y=-4.45..-3.45)
+WEB_Y_BOT = round(-5.00 + SHELF_DY, 4)     # -4.45 (1.00mm thick upper bearing web)
+KEY_ANGLES_DEG = (0.0, 180.0)   # Notches at +X / -X (completely away from the rear arc slot!)
+KEY_HALF_W = 1.12       # Parallel-sided keyhole notch width = 2.24mm (for 2.00mm wide lugs)
+
+# Assembly angle & 103° operating range
+ASSEMBLY_OFFSET_DEG = -26.0     # Rotate -26° from 0° folded to align bayonet lugs with keyhole
+ARC_R = 5.75                    # Moved +0.35mm outward -> 1.30mm wall to bottom track & 2.35mm unbroken upper web!
+ARC_HALF_W = 1.00               # Slot width = 2.00mm (for Φ1.80mm pin)
+ARC_A_ASSY = math.radians(195.0)  # 221° - 26° = 195° (assembly end of slot; >2.5mm solid shelf wall outside)
+ARC_A0     = math.radians(221.0)  # 0° folded stop (against glued-in lock plug)
+ARC_A1     = math.radians(324.0)  # 103° unfolded stop
+START_OFFSET_RAD = math.radians(5.0)
+
+# Lever (Y- is UP)
+LEVER_Y_TOP = round(-10.85 + SHELF_DY, 4)  # -10.30 (100% flat top; hub 4.70mm, tip 4.20mm)
+LEVER_Y_BOT = round(-6.15 + SHELF_DY, 4)   # -5.60 (0.15mm axial clearance above shelf top -5.45)
+SHAFT_R = 2.25          # Φ4.50mm pivot shaft (+42% bending strength vs Φ4.00mm)
+TAB_R = 3.30            # Φ6.60mm across bayonet lugs (0.15mm radial clearance in Φ6.90 track)
+TAB_HALF_W = 1.00       # Parallel-sided lug width = 2.00mm root-to-tip (2.6x wider root, zero necking!)
+TAB_Y_TOP = round(-4.88 + SHELF_DY, 4)     # -4.33 (0.12mm axial clearance below upper web -4.45)
+TAB_Y_BOT = round(-4.08 + SHELF_DY, 4)     # -3.53 (0.80mm thick lug, recessed 0.08mm inside shelf bottom -3.45)
+PIN_R = 0.90            # Φ1.80mm stopper pin
+PIN_Y_BOT = round(-4.30 + SHELF_DY, 4)     # -3.75 (stays 0.30mm shy of camera top plate -3.45)
+
+# Glue-in Lock Plug (fills 195°..202.8° so Φ1.8mm pin stops cleanly at 221.0°; center-to-center at R=5.75 is 18.2°)
+PLUG_HALF_W = 0.92      # 1.84mm wide (0.08mm glue clearance per side in 2.00mm slot)
+PLUG_A0 = ARC_A_ASSY
+PLUG_A1 = math.radians(202.8)
+NOTCH_Y = round(-5.00 + SHELF_DY, 4)       # -4.45 (stepped pocket ceiling in base)
+NOTCH_R_OUT = 7.50      # Base outer locating pocket radius (0.75mm deep outside r=6.75)
+PLUG_KEY_R_OUT = 7.38   # Plug locating key outer radius (0.12mm radial clearance)
+PLUG_Y_TOP = round(-5.95 + SHELF_DY, 4)    # -5.40 (0.05mm recessed from shelf top -5.45)
+PLUG_Y_STEP = round(-5.05 + SHELF_DY, 4)   # -4.50 (0.05mm glue clearance to base step ceiling -4.45)
+PLUG_Y_BOT = round(-4.05 + SHELF_DY, 4)    # -3.50 (0.05mm recessed from shelf bottom -3.45)
+
+
+# -------------------- STL I/O & Geometry Helpers --------------------
+
+def read_stl(path):
+    tris = []
+    with open(path, 'rb') as f:
+        f.read(80)
+        count = struct.unpack('<I', f.read(4))[0]
+        for _ in range(count):
+            d = struct.unpack('<12fH', f.read(50))
+            v1 = (round(d[3], 4), round(d[4], 4), round(d[5], 4))
+            v2 = (round(d[6], 4), round(d[7], 4), round(d[8], 4))
+            v3 = (round(d[9], 4), round(d[10], 4), round(d[11], 4))
+            tris.append((v1, v2, v3))
+    return tris
+
+
+def write_stl(path, tris, header_text=b"Thumbrest CAD"):
+    with open(path, 'wb') as f:
+        f.write(header_text[:80].ljust(80, b'\x00'))
+        f.write(struct.pack('<I', len(tris)))
+        for v1, v2, v3 in tris:
+            ux, uy, uz = v2[0]-v1[0], v2[1]-v1[1], v2[2]-v1[2]
+            vx, vy, vz = v3[0]-v1[0], v3[1]-v1[1], v3[2]-v1[2]
+            nx = uy*vz - uz*vy
+            ny = uz*vx - ux*vz
+            nz = ux*vy - uy*vx
+            ln = math.sqrt(nx*nx + ny*ny + nz*nz)
+            if ln > 1e-12:
+                nx, ny, nz = nx/ln, ny/ln, nz/ln
+            else:
+                nx, ny, nz = 0.0, -1.0, 0.0
+            f.write(struct.pack('<12fH', nx, ny, nz, *v1, *v2, *v3, 0))
+
+
+def round2(p):
+    return (round(p[0], 4), round(p[1], 4))
+
+
+def poly_area(poly):
+    n = len(poly)
+    return 0.5 * sum(poly[i][0]*poly[(i+1)%n][1] - poly[(i+1)%n][0]*poly[i][1] for i in range(n))
+
+
+def ensure_ccw(poly):
+    return list(poly) if poly_area(poly) > 0 else list(reversed(poly))
+
+
+def ensure_cw(poly):
+    return list(poly) if poly_area(poly) < 0 else list(reversed(poly))
+
+
+def make_circle_poly(cx, cz, r, n=36):
+    return [round2((cx + r * math.cos(2*math.pi*i/n), cz + r * math.sin(2*math.pi*i/n))) for i in range(n)]
+
+
+def make_parallel_keyhole_poly(cx, cz, r_bore, r_outer, angles_deg, half_w, n_arc=14, n_tip=6):
+    """
+    CCW 2D polygon for a circular bore/shaft with PARALLEL-SIDED (constant width 2*half_w)
+    radial lugs/notches — eliminates root necking and maximizes bending & shear strength.
+    """
+    ang_bore = math.asin(min(0.98, half_w / r_bore))
+    ang_out  = math.asin(min(0.98, half_w / r_outer))
+    angles = sorted([a % 360.0 for a in angles_deg])
+    pts = []
+    m = len(angles)
+    for k in range(m):
+        ac = math.radians(angles[k])
+        # Root start on bore circle at ac - ang_bore
+        pts.append(round2((cx + r_bore * math.cos(ac - ang_bore), cz + r_bore * math.sin(ac - ang_bore))))
+        # Outer tip arc from ac - ang_out to ac + ang_out (parallel straight side from root to tip!)
+        for i in range(n_tip + 1):
+            a = (ac - ang_out) + (2.0 * ang_out) * i / n_tip
+            pts.append(round2((cx + r_outer * math.cos(a), cz + r_outer * math.sin(a))))
+        # Root end on bore circle at ac + ang_bore -> bore arc to next lug's ac_next - ang_bore
+        ac_next = math.radians(angles[(k + 1) % m] + (360.0 if k == m - 1 else 0.0))
+        a_s = ac + ang_bore
+        a_e = ac_next - ang_bore
+        for i in range(n_arc):
+            a = a_s + (a_e - a_s) * i / n_arc
+            pts.append(round2((cx + r_bore * math.cos(a), cz + r_bore * math.sin(a))))
+    clean = []
+    for p in pts:
+        if not clean or p != clean[-1]:
+            clean.append(p)
+    if len(clean) > 1 and clean[0] == clean[-1]:
+        clean.pop()
+    return ensure_ccw(clean)
+
+
+def make_arc_slot_with_notch(cx, cz, r_mid, half_w, a0, a1, notch_i0, notch_i1, r_notch_out, n_arc=32, n_cap=10):
+    """
+    Build two topology-matched CCW polygons for the arc slot:
+      - plain_poly:   smooth arc slot (outer radius r_mid + half_w)
+      - notched_poly: identical everywhere except between outer-arc indices [notch_i0..notch_i1],
+                      where it steps radially outward to r_notch_out to form a positive locating pocket.
+    Also returns (inner_arc_pts, outer_arc_pts) for stitching the horizontal step ceiling at Y=NOTCH_Y.
+    """
+    outer_plain = []
+    outer_notched = []
+    step_inner = []
+    step_outer = []
+
+    for i in range(n_arc + 1):
+        a = a0 + (a1 - a0) * i / n_arc
+        p_in = round2((cx + (r_mid + half_w) * math.cos(a), cz + (r_mid + half_w) * math.sin(a)))
+        outer_plain.append(p_in)
+        if i == notch_i0:
+            p_out = round2((cx + r_notch_out * math.cos(a), cz + r_notch_out * math.sin(a)))
+            outer_notched.append(p_in)
+            outer_notched.append(p_out)
+            step_inner.append(p_in)
+            step_outer.append(p_out)
+        elif notch_i0 < i < notch_i1:
+            p_out = round2((cx + r_notch_out * math.cos(a), cz + r_notch_out * math.sin(a)))
+            outer_notched.append(p_out)
+            step_inner.append(p_in)
+            step_outer.append(p_out)
+        elif i == notch_i1:
+            p_out = round2((cx + r_notch_out * math.cos(a), cz + r_notch_out * math.sin(a)))
+            outer_notched.append(p_out)
+            outer_notched.append(p_in)
+            step_inner.append(p_in)
+            step_outer.append(p_out)
+        else:
+            outer_notched.append(p_in)
+
+    tail = []
+    c1x, c1z = cx + r_mid * math.cos(a1), cz + r_mid * math.sin(a1)
+    for i in range(1, n_cap):
+        ca = a1 + math.pi * i / n_cap
+        tail.append(round2((c1x + half_w * math.cos(ca), c1z + half_w * math.sin(ca))))
+    for i in range(n_arc + 1):
+        a = a1 - (a1 - a0) * i / n_arc
+        tail.append(round2((cx + (r_mid - half_w) * math.cos(a), cz + (r_mid - half_w) * math.sin(a))))
+    c0x, c0z = cx + r_mid * math.cos(a0), cz + r_mid * math.sin(a0)
+    for i in range(1, n_cap):
+        ca = a0 + math.pi + math.pi * i / n_cap
+        tail.append(round2((c0x + half_w * math.cos(ca), c0z + half_w * math.sin(ca))))
+
+    plain_poly = ensure_ccw(outer_plain + tail)
+    notched_poly = ensure_ccw(outer_notched + tail)
+    return plain_poly, notched_poly, step_inner, step_outer
+
+
+# -------------------- Exact 2D Polygon-with-Holes Triangulation --------------------
+
+def cross2(a, b, c):
+    return (b[0]-a[0])*(c[1]-a[1]) - (b[1]-a[1])*(c[0]-a[0])
+
+
+def pt_in_tri(p, a, b, c):
+    d1 = cross2(p, a, b)
+    d2 = cross2(p, b, c)
+    d3 = cross2(p, c, a)
+    has_neg = (d1 < -1e-9) or (d2 < -1e-9) or (d3 < -1e-9)
+    has_pos = (d1 > 1e-9) or (d2 > 1e-9) or (d3 > 1e-9)
+    return not (has_neg and has_pos)
+
+
+def segs_intersect_strict(a, b, c, d):
+    o1 = cross2(a, b, c)
+    o2 = cross2(a, b, d)
+    o3 = cross2(c, d, a)
+    o4 = cross2(c, d, b)
+    return (o1 * o2 < -1e-12) and (o3 * o4 < -1e-12)
+
+
+def pt_seg_dist(p, a, b):
+    dx, dy = b[0]-a[0], b[1]-a[1]
+    l2 = dx*dx + dy*dy
+    if l2 < 1e-18:
+        return math.hypot(p[0]-a[0], p[1]-a[1])
+    t = max(0.0, min(1.0, ((p[0]-a[0])*dx + (p[1]-a[1])*dy) / l2))
+    return math.hypot(p[0] - (a[0] + t*dx), p[1] - (a[1] + t*dy))
+
+
+def point_in_poly(pt, poly):
+    x, y = pt
+    inside = False
+    n = len(poly)
+    j = n - 1
+    for i in range(n):
+        xi, yi = poly[i]
+        xj, yj = poly[j]
+        if ((yi > y) != (yj > y)) and (x < (xj - xi) * (y - yi) / (yj - yi + 1e-18) + xi):
+            inside = not inside
+        j = i
+    return inside
+
+
+def connect_hole_to_outer(outer_ccw, hole_cw):
+    m_idx = max(range(len(hole_cw)), key=lambda i: (hole_cw[i][0], -hole_cw[i][1]))
+    M = hole_cw[m_idx]
+    n_out = len(outer_ccw)
+    cands = sorted(range(n_out), key=lambda i: math.hypot(outer_ccw[i][0]-M[0], outer_ccw[i][1]-M[1]))
+
+    best_idx = None
+    for idx in cands:
+        P = outer_ccw[idx]
+        if P == M:
+            continue
+        blocked = False
+        for i in range(n_out):
+            a, b = outer_ccw[i], outer_ccw[(i+1)%n_out]
+            if a == P or b == P:
+                continue
+            if segs_intersect_strict(M, P, a, b) or pt_seg_dist(a, M, P) < 1e-4:
+                blocked = True
+                break
+        if blocked:
+            continue
+        for i in range(len(hole_cw)):
+            a, b = hole_cw[i], hole_cw[(i+1)%len(hole_cw)]
+            if a == M or b == M:
+                continue
+            if segs_intersect_strict(M, P, a, b) or pt_seg_dist(a, M, P) < 1e-4:
+                blocked = True
+                break
+        if blocked:
+            continue
+        inside_ok = True
+        for f in (0.1, 0.3, 0.5, 0.7, 0.9):
+            q = (M[0] + (P[0]-M[0])*f, M[1] + (P[1]-M[1])*f)
+            if not point_in_poly(q, outer_ccw) or point_in_poly(q, hole_cw):
+                inside_ok = False
+                break
+        if not inside_ok:
+            continue
+        best_idx = idx
+        break
+
+    if best_idx is None:
+        raise RuntimeError("Could not find visible bridge vertex for hole")
+
+    hole_rot = hole_cw[m_idx:] + hole_cw[:m_idx]
+    return (
+        outer_ccw[:best_idx + 1]
+        + hole_rot
+        + [hole_rot[0], outer_ccw[best_idx]]
+        + outer_ccw[best_idx + 1:]
+    )
+
+
+def ear_clip_ccw(poly):
+    pts = list(poly)
+    idx = list(range(len(pts)))
+    tris = []
+
+    def is_ear(i_prev, i_curr, i_next):
+        a, b, c = pts[i_prev], pts[i_curr], pts[i_next]
+        if cross2(a, b, c) <= 1e-9:
+            return False
+        for j in idx:
+            if j in (i_prev, i_curr, i_next):
+                continue
+            p = pts[j]
+            if p == a or p == b or p == c:
+                continue
+            if pt_in_tri(p, a, b, c):
+                return False
+        return True
+
+    guard = len(idx) * len(idx) + 200
+    while len(idx) > 3 and guard > 0:
+        guard -= 1
+        m = len(idx)
+        clipped = False
+        for k in range(m):
+            ip, ic, inx = idx[(k-1)%m], idx[k], idx[(k+1)%m]
+            if is_ear(ip, ic, inx):
+                tris.append((pts[ip], pts[ic], pts[inx]))
+                idx.pop(k)
+                clipped = True
+                break
+        if not clipped:
+            for k in range(m):
+                ip, ic, inx = idx[(k-1)%m], idx[k], idx[(k+1)%m]
+                a, b, c = pts[ip], pts[ic], pts[inx]
+                if cross2(a, b, c) > 1e-12:
+                    tris.append((a, b, c))
+                    idx.pop(k)
+                    clipped = True
+                    break
+            if not clipped:
+                break
+    if len(idx) == 3:
+        a, b, c = pts[idx[0]], pts[idx[1]], pts[idx[2]]
+        if abs(cross2(a, b, c)) > 1e-10:
+            tris.append((a, b, c))
+    return tris
+
+
+def triangulate_poly_with_holes(outer_ccw, holes_ccw):
+    poly = ensure_ccw(outer_ccw)
+    holes_sorted = sorted([ensure_cw(h) for h in holes_ccw], key=lambda h: max(p[0] for p in h), reverse=True)
+    for h_cw in holes_sorted:
+        poly = connect_hole_to_outer(poly, h_cw)
+    return ear_clip_ccw(poly)
+
+
+# -------------------- 3D Extrusion Helpers (Y-axis) --------------------
+
+def emit_xz_tri(tris, p1, p2, p3, y, normal_minus_y=True):
+    if p1 == p2 or p2 == p3 or p3 == p1:
+        return
+    area = cross2(p1, p2, p3)
+    if abs(area) < 1e-10:
+        return
+    if (area < 0 and normal_minus_y) or (area > 0 and not normal_minus_y):
+        p2, p3 = p3, p2
+    tris.append(((p1[0], y, p1[1]), (p2[0], y, p2[1]), (p3[0], y, p3[1])))
+
+
+def add_y_wall(tris, poly_ccw, y_top, y_bot, inward=True):
+    n = len(poly_ccw)
+    for i in range(n):
+        p0 = poly_ccw[i]
+        p1 = poly_ccw[(i + 1) % n]
+        vt0 = (p0[0], y_top, p0[1])
+        vt1 = (p1[0], y_top, p1[1])
+        vb0 = (p0[0], y_bot, p0[1])
+        vb1 = (p1[0], y_bot, p1[1])
+        if inward:
+            tris.append((vt0, vt1, vb1))
+            tris.append((vt0, vb1, vb0))
+        else:
+            tris.append((vt0, vb1, vt1))
+            tris.append((vt0, vb0, vb1))
+
+
+# -------------------- 1. Watertight Base (Bayonet Keyhole + Track + Extended Slot) --------------------
+
+def extract_boundary_loops(tri_list):
+    ec = defaultdict(int)
+    for v1, v2, v3 in tri_list:
+        for a, b in ((v1, v2), (v2, v3), (v3, v1)):
+            if ec[(b, a)] > 0:
+                ec[(b, a)] -= 1
+            else:
+                ec[(a, b)] += 1
+    nxt = {}
+    for (a, b), c in ec.items():
+        if c > 0:
+            nxt[a] = b
+    loops = []
+    vis = set()
+    for start in nxt:
+        if start in vis:
+            continue
+        loop = []
+        cur = start
+        while cur is not None and cur not in vis:
+            vis.add(cur)
+            loop.append(cur)
+            cur = nxt.get(cur)
+        loops.append(loop)
+    return loops
+
+
+def warp_shelf_lobe(v):
+    """
+    1. Lower the entire right shelf (X>=14.0, Y in [-6,-4], Z>0.01 or X>46.55) by +SHELF_DY (+0.55mm)
+       in +Y so it sits flush on the Leica M10/M11 top plate, while keeping hotshoe & rear Z=0 bar unchanged.
+    2. Smoothly expand pivot lobe by +1.10mm (r=3.9->5.0mm) with C1-smooth shoulder transitions.
+    3. Reinforce the left (-X) bridge/shoulder (X=14.2..38.0, Z>6.5) outward by ~0.70mm.
+    """
+    x, y, z = v
+    if not (-6.05 <= y <= -3.95):
+        return v
+
+    # 1. Drop the right-side shelf & right rounded wing by +SHELF_DY (+0.55mm in +Y)
+    ny = y
+    if x >= 13.99 and (z > 0.01 or x > 46.55):
+        ny = round(y + SHELF_DY, 4)
+
+    if z <= 3.05:
+        return (x, ny, z)
+
+    dx = x - PIVOT_X
+    dz = z - PIVOT_Z
+    r = math.hypot(dx, dz)
+    if r < 2.0:
+        return (x, ny, z)
+
+    nx, nz = x, z
+
+    # 2. Radial pivot-lobe expansion (+1.10mm at lobe, fading to 0 at r=14.5)
+    if r < 14.5 and z > 8.2:
+        z_fade = min(1.0, (z - 8.2) / 1.5)
+        z_fade = z_fade * z_fade * (3.0 - 2.0 * z_fade)
+        r_inner, r_outer = 4.20, 14.50
+        r_fade = 1.0 if r <= r_inner else 0.5 * (1.0 + math.cos(math.pi * (r - r_inner) / (r_outer - r_inner)))
+        dr = 1.10 * r_fade * z_fade
+        nx += (dx / r) * dr
+        nz += (dz / r) * dr
+
+    # 3. Left (-X) bridge reinforcement (+0.70mm outward along the concave bridge X=14.2..38.0, Z>6.5)
+    if 14.2 < x < 38.0 and z > 6.5:
+        if x < 20.0:
+            tx = (x - 14.2) / (20.0 - 14.2)
+            wx = tx * tx * (3.0 - 2.0 * tx)
+        elif x <= 33.5:
+            wx = 1.0
+        else:
+            tx = (38.0 - x) / (38.0 - 33.5)
+            wx = tx * tx * (3.0 - 2.0 * tx)
+        tz = min(1.0, (z - 6.5) / 1.5)
+        wz = tz * tz * (3.0 - 2.0 * tz)
+        w = wx * wz
+        nx -= 0.55 * w
+        nz += 0.85 * w
+
+    return (round(nx, 4), ny, round(nz, 4))
+
+
+def offset_polygon_selective(poly, d_default, is_fixed_edge):
+    """
+    Offset a simple CCW 2D polygon inward by d_default on exposed outer edges,
+    while keeping mating edges (where is_fixed_edge(p0, p1) is True) at offset 0.0
+    so mating seams stay 100% flush with zero step or bevel gap!
+    """
+    n = len(poly)
+    lines = []
+    for i in range(n):
+        p0, p1 = poly[i], poly[(i + 1) % n]
+        ex, ey = p1[0] - p0[0], p1[1] - p0[1]
+        el = math.hypot(ex, ey) or 1.0
+        nx, ny = -ey / el, ex / el  # Inward normal for CCW polygon
+        d = 0.0 if is_fixed_edge(p0, p1) else d_default
+        # Shifted line passes through (p0 + d*n) with direction (ex, ey)
+        lines.append(((p0[0] + nx * d, p0[1] + ny * d), (ex / el, ey / el), (nx, ny), d))
+
+    out = []
+    for i in range(n):
+        (a0, d0, n0, off0) = lines[(i - 1) % n]
+        (a1, d1, n1, off1) = lines[i]
+        denom = d0[0] * d1[1] - d0[1] * d1[0]
+        if abs(denom) > 1e-4:
+            rx, ry = a1[0] - a0[0], a1[1] - a0[1]
+            t = (rx * d1[1] - ry * d1[0]) / denom
+            px, py = a0[0] + t * d0[0], a0[1] + t * d0[1]
+            # Clamp extreme miter spikes
+            orig = poly[i]
+            max_shift = max(off0, off1) * 2.2 + 1e-4
+            if math.hypot(px - orig[0], py - orig[1]) <= max_shift:
+                out.append(round2((px, py)))
+                continue
+        # Collinear or near-parallel fallback
+        orig = poly[i]
+        bx, by = n0[0] + n1[0], n0[1] + n1[1]
+        bl = math.hypot(bx, by) or 1.0
+        d_avg = 0.5 * (off0 + off1)
+        out.append(round2((orig[0] + (bx / bl) * d_avg, orig[1] + (by / bl) * d_avg)))
+    return out
+
+
+def add_rear_face_chamfer(tris, mid_in=0.25, full_in=0.65, z_mid=-0.35, z_full=-0.65, is_fixed_edge=None):
+    z0_tris = []
+    out = []
+    for t in tris:
+        if all(abs(v[2]) < 0.005 for v in t):
+            z0_tris.append(t)
+        else:
+            out.append(t)
+    if not z0_tris:
+        return tris
+    loops = extract_boundary_loops(z0_tris)
+    if len(loops) != 1:
+        return tris
+
+    loop_2d = ensure_ccw([(v[0], v[1]) for v in loops[0]])
+    if is_fixed_edge is None:
+        mid_2d = ensure_ccw(offset_polygon_inward(loop_2d, mid_in))
+        in_2d  = ensure_ccw(offset_polygon_inward(loop_2d, full_in))
+    else:
+        mid_2d = ensure_ccw(offset_polygon_selective(loop_2d, mid_in, is_fixed_edge))
+        in_2d  = ensure_ccw(offset_polygon_selective(loop_2d, full_in, is_fixed_edge))
+    n = len(loop_2d)
+    r0 = [(p[0], p[1],  0.00)  for p in loop_2d]
+    r1 = [(p[0], p[1],  z_mid) for p in mid_2d]
+    r2 = [(p[0], p[1], z_full) for p in in_2d]
+
+    def stitch_z_rings(ring_front, ring_back):
+        for i in range(n):
+            j = (i + 1) % n
+            f0, f1 = ring_front[i], ring_front[j]
+            b0, b1 = ring_back[i], ring_back[j]
+            out.append((f0, b1, f1))
+            out.append((f0, b0, b1))
+
+    stitch_z_rings(r0, r1)
+    stitch_z_rings(r1, r2)
+    for p1, p2, p3 in ear_clip_ccw(in_2d):
+        if cross2(p1, p2, p3) > 0:
+            p2, p3 = p3, p2
+        out.append(((p1[0], p1[1], z_full), (p2[0], p2[1], z_full), (p3[0], p3[1], z_full)))
+    return out
+
+
+def build_modified_base(src_path, dst_path):
+    raw_tris = [(warp_shelf_lobe(v1), warp_shelf_lobe(v2), warp_shelf_lobe(v3)) for v1, v2, v3 in read_stl(src_path)]
+
+    is_old_hole = [False] * len(raw_tris)
+    is_top_cand = [False] * len(raw_tris)
+    is_bot_cand = [False] * len(raw_tris)
+
+    for i, (v1, v2, v3) in enumerate(raw_tris):
+        in_y = all(SHELF_Y_TOP - 0.05 <= v[1] <= SHELF_Y_BOT + 0.05 for v in (v1, v2, v3))
+        if in_y:
+            cx = (v1[0] + v2[0] + v3[0]) / 3.0
+            cz = (v1[2] + v2[2] + v3[2]) / 3.0
+            if math.hypot(cx - PIVOT_X, cz - PIVOT_Z) < 1.25 and not all(abs(v[1] - v1[1]) < 0.005 for v in (v2, v3)):
+                is_old_hole[i] = True
+                continue
+        if all(abs(v[1] - SHELF_Y_TOP) < 0.01 for v in (v1, v2, v3)) and min(v1[2], v2[2], v3[2]) >= 2.95 and min(v1[0], v2[0], v3[0]) >= 13.0:
+            is_top_cand[i] = True
+        elif all(SHELF_Y_BOT - 0.25 <= v[1] <= SHELF_Y_BOT + 0.05 for v in (v1, v2, v3)) and min(v1[2], v2[2], v3[2]) >= 2.95 and min(v1[0], v2[0], v3[0]) >= 13.0:
+            is_bot_cand[i] = True
+
+    def flood_from_hole(cand_mask):
+        edge_to_tris = defaultdict(list)
+        seeds = set()
+        for i, ok in enumerate(cand_mask):
+            if not ok:
+                continue
+            v1, v2, v3 = raw_tris[i]
+            for a, b in ((v1, v2), (v2, v3), (v3, v1)):
+                edge_to_tris[tuple(sorted((a, b)))].append(i)
+            if any(math.hypot(v[0] - PIVOT_X, v[2] - PIVOT_Z) < 6.0 for v in (v1, v2, v3)):
+                seeds.add(i)
+        vis = set(seeds)
+        q = list(seeds)
+        while q:
+            cur = q.pop()
+            v1, v2, v3 = raw_tris[cur]
+            for a, b in ((v1, v2), (v2, v3), (v3, v1)):
+                for nb in edge_to_tris[tuple(sorted((a, b)))]:
+                    if nb not in vis:
+                        vis.add(nb)
+                        q.append(nb)
+        return vis
+
+    top_idx = flood_from_hole(is_top_cand)
+    bot_idx = flood_from_hole(is_bot_cand)
+
+    top_shelf = [raw_tris[i] for i in top_idx]
+    bot_shelf = [raw_tris[i] for i in bot_idx]
+    kept = [raw_tris[i] for i in range(len(raw_tris)) if not is_old_hole[i] and i not in top_idx and i not in bot_idx]
+
+    top_loops = extract_boundary_loops(top_shelf)
+    bot_loops = extract_boundary_loops(bot_shelf)
+    top_outer_2d = ensure_ccw([(v[0], v[2]) for v in max(top_loops, key=lambda l: abs(poly_area([(v[0], v[2]) for v in l])))])
+    bot_outer_2d = ensure_ccw([(v[0], v[2]) for v in max(bot_loops, key=lambda l: abs(poly_area([(v[0], v[2]) for v in l])))])
+
+    # Build parallel-sided keyhole polygon (notches at 0° / 180°, completely away from rear arc slot!)
+    keyhole_poly = make_parallel_keyhole_poly(PIVOT_X, PIVOT_Z, BORE_R, TRACK_R - 0.05, KEY_ANGLES_DEG, KEY_HALF_W, n_arc=14, n_tip=6)
+    track_poly   = make_circle_poly(PIVOT_X, PIVOT_Z, TRACK_R, 48)
+    # Extended arc slot (195°..324°, n_arc=48 -> ~2.69°/step):
+    # Locating notch on bottom half (Y=-5.00..-4.00) at indices 1..4 (~197.7°..205.8°, r_out=7.75mm, >2.5mm wall!)
+    slot_poly, slot_notched_poly, notch_in, notch_out = make_arc_slot_with_notch(
+        PIVOT_X, PIVOT_Z, ARC_R, ARC_HALF_W, ARC_A_ASSY, ARC_A1,
+        notch_i0=1, notch_i1=4, r_notch_out=NOTCH_R_OUT, n_arc=48, n_cap=10
+    )
+
+    # Top face (Y=-6.0): keyhole + smooth arc slot (193°..324°)
+    for p1, p2, p3 in triangulate_poly_with_holes(top_outer_2d, [keyhole_poly, slot_poly]):
+        emit_xz_tri(kept, p1, p2, p3, SHELF_Y_TOP, normal_minus_y=True)
+
+    # Bottom face (Y=-4.0): circular bayonet track (r=3.45) + notched arc slot (with locating pocket)
+    for p1, p2, p3 in triangulate_poly_with_holes(bot_outer_2d, [track_poly, slot_notched_poly]):
+        emit_xz_tri(kept, p1, p2, p3, SHELF_Y_BOT, normal_minus_y=False)
+
+    # Keyhole vertical wall through upper web (Y=-6.00 to WEB_Y_BOT=-4.90)
+    add_y_wall(kept, keyhole_poly, SHELF_Y_TOP, WEB_Y_BOT, inward=True)
+
+    # Underside of upper bearing web at Y=WEB_Y_BOT (-4.90): outer=track_poly, hole=keyhole_poly!
+    for p1, p2, p3 in triangulate_poly_with_holes(track_poly, [keyhole_poly]):
+        emit_xz_tri(kept, p1, p2, p3, WEB_Y_BOT, normal_minus_y=False)
+
+    # Recessed circular bayonet track wall (WEB_Y_BOT=-4.90 to SHELF_Y_BOT=-4.00)
+    add_y_wall(kept, track_poly, WEB_Y_BOT, SHELF_Y_BOT, inward=True)
+
+    # Stepped arc slot walls: upper (Y=-6.00..-5.00 smooth), step ceiling (Y=-5.00), lower (Y=-5.00..-4.00 notched)
+    add_y_wall(kept, slot_poly, SHELF_Y_TOP, NOTCH_Y, inward=True)
+    add_y_wall(kept, slot_notched_poly, NOTCH_Y, SHELF_Y_BOT, inward=True)
+    for k in range(len(notch_in) - 1):
+        emit_xz_tri(kept, notch_in[k], notch_out[k], notch_out[k + 1], NOTCH_Y, normal_minus_y=False)
+        emit_xz_tri(kept, notch_in[k], notch_out[k + 1], notch_in[k + 1], NOTCH_Y, normal_minus_y=False)
+
+    # Smooth 2-step rear face chamfer
+    kept = add_rear_face_chamfer(kept)
+
+    write_stl(dst_path, kept, b"Thumbrest Base Modified (Bayonet Keyhole + Keyed Lock Pocket)")
+    return kept
+
+
+# -------------------- 1B. 2-Part Split Base (Seamless Single-Sheet Top + Hidden Underside Keys) --------------------
+
+def make_stadium_poly(cx, cz, half_len_x, half_w_z, n_cap=10):
+    """CCW 2D stadium (rounded-rectangle) polygon in XZ centered at (cx, cz)."""
+    r = half_w_z
+    dx = max(0.0, half_len_x - r)
+    pts = []
+    # Right semicircle (-90° to +90°)
+    for i in range(n_cap + 1):
+        a = -math.pi * 0.5 + math.pi * i / n_cap
+        pts.append(round2((cx + dx + r * math.cos(a), cz + r * math.sin(a))))
+    # Left semicircle (+90° to +270°)
+    for i in range(n_cap + 1):
+        a = math.pi * 0.5 + math.pi * i / n_cap
+        pts.append(round2((cx - dx + r * math.cos(a), cz + r * math.sin(a))))
+    clean = []
+    for p in pts:
+        if not clean or p != clean[-1]:
+            clean.append(p)
+    if len(clean) > 1 and clean[0] == clean[-1]:
+        clean.pop()
+    return ensure_ccw(clean)
+
+
+def make_rounded_front_rect(x0, x1, z0, z1, r_front, n_arc=8):
+    """CCW 2D polygon in XZ for rectangle [x0,x1] x [z0,z1] with R=r_front rounded corners at z=z1."""
+    pts = [(round(x0, 4), round(z0, 4)), (round(x1, 4), round(z0, 4))]
+    # Front-right corner centered at (x1 - r_front, z1 - r_front), angle 0° -> 90°
+    for i in range(n_arc + 1):
+        a = 0.0 + (math.pi * 0.5) * i / n_arc
+        pts.append(round2((x1 - r_front + r_front * math.cos(a), z1 - r_front + r_front * math.sin(a))))
+    # Front-left corner centered at (x0 + r_front, z1 - r_front), angle 90° -> 180°
+    for i in range(n_arc + 1):
+        a = (math.pi * 0.5) + (math.pi * 0.5) * i / n_arc
+        pts.append(round2((x0 + r_front + r_front * math.cos(a), z1 - r_front + r_front * math.sin(a))))
+    clean = []
+    for p in pts:
+        if not clean or p != clean[-1]:
+            clean.append(p)
+    if len(clean) > 1 and clean[0] == clean[-1]:
+        clean.pop()
+    return ensure_ccw(clean)
+
+
+def build_split_base(src_path, frame_dst, plate_dst):
+    """
+    Split the base into 2 watertight, 100% manifold printable parts:
+      - Part A (thumbrest_base_frame.stl):
+          * Hotshoe front corners rounded at R=2.0mm (lower rail) & R=1.5mm (upper center rail).
+          * Left shoulder (X=-10.0..-9.0) raised flush to Y=-8.00 top surface.
+          * R=2.50mm reinforcing concave fillet at the right-bar inner corner (X=38.0, Y=-2.20).
+          * Flush Z=-0.50 rear wall along the Part B seam + selective 0.45mm outer rear chamfer.
+          * Flat Y=-3.45 seat (X=9.50..46.50, Z=-0.50..3.00) with 2 hidden underside pockets.
+      - Part B (thumbrest_base_plate.stl):
+          * Seamless flush-rear flat 2.00mm top plate (X=9.60..52.0, Z=-0.50..18.4) + 2 underside tenons.
+    """
+    raw_orig = read_stl(src_path)
+
+    Z_REAR = -0.50
+    Z_REAR_MID = -0.28
+
+    # Hidden underside key pocket & tenon specs (centered at Z=1.30, X=20.0 & X=32.0)
+    # Pockets are extended +1.10mm on the +X side so Part B can drop down vertically and slide 1.0mm left (-X)
+    # into the 1.0mm deep mortise at X=8.50..9.50!
+    KEY_CENTERS_TENON  = [(20.0, 1.30), (32.0, 1.30)]
+    KEY_CENTERS_POCKET = [(20.55, 1.30), (32.55, 1.30)]
+    POCKET_Y_BOT = round(SHELF_Y_BOT + 1.50, 4)   # -1.95
+    TENON_Y_BOT  = round(SHELF_Y_BOT + 1.40, 4)   # -2.05
+    pockets_2d = [make_stadium_poly(kx, kz, 3.55, 0.80, n_cap=10) for kx, kz in KEY_CENTERS_POCKET]
+    tenons_2d  = [make_stadium_poly(kx, kz, 2.90, 0.70, n_cap=10) for kx, kz in KEY_CENTERS_TENON]
+
+    # Left interlocking groove (ミゾ) at X=8.50..9.50 (1.00mm deep, Y=-5.55..-3.45, Z=0.30..3.00 open to +Z!)
+    MORTISE_X_BACK = 8.50
+    MORTISE_Y_TOP  = round(SHELF_Y_TOP - 0.10, 4) # -5.55 (0.10mm clearance above Part B top -5.45)
+    MORTISE_Z0, MORTISE_Z1 = 0.30, 3.00
+
+    # ---------- PART A: Parametric Watertight Frame ----------
+    # 1. Extract exact bottom-left & bottom-right rounded corners from original Z=0 loop
+    z0_tris = [t for t in raw_orig if all(abs(v[2]) < 0.005 for v in t)]
+    orig_z0_ccw = ensure_ccw([(v[0], v[1]) for v in extract_boundary_loops(z0_tris)[0]])
+    # Extract the bottom profile from (-10.0, 1.1945) along Y=+4.00 up to (38.0, 0.4496)
+    bot_arc_pts = [p for p in orig_z0_ccw if p[1] > 0.30]
+    # Sort along the bottom path: left side (x < 0, y increasing) -> bottom -> right side (x > 30, y decreasing)
+    left_arc  = sorted([p for p in bot_arc_pts if p[0] < 0.0],  key=lambda p: (p[0], p[1]))
+    right_arc = sorted([p for p in bot_arc_pts if p[0] > 30.0], key=lambda p: (p[0], -p[1]))
+
+    # R = 2.50mm reinforcing concave fillet at (X=38.00, Y=-2.20): center = (40.50, +0.30), 180° -> 270°
+    r_fillet = 2.50
+    fillet_pts = []
+    for i in range(13):
+        a = math.pi + (math.pi * 0.5) * i / 12
+        fillet_pts.append(round2((38.0 + r_fillet + r_fillet * math.cos(a), -2.20 + r_fillet + r_fillet * math.sin(a))))
+
+    # R = 1.00mm quarter-round on Part A top-left corner (-10.0, -8.0): center = (-9.0, -7.0), 180° -> 270°
+    # Smoothly rounds the entire 1.00mm left shoulder from (-10.0, -7.0) up to (-9.0, -8.0) flush with hotshoe left edge!
+    r_sh = 1.00
+    shoulder_pts = []
+    for i in range(7):
+        a = math.pi + (math.pi * 0.5) * i / 6
+        shoulder_pts.append(round2((-10.0 + r_sh + r_sh * math.cos(a), -8.0 + r_sh + r_sh * math.sin(a))))
+    # shoulder_pts goes (-10.0, -7.0) -> ... -> (-9.0, -8.0); reversed gives (-9.0, -8.0) -> ... -> (-10.0, -7.0)
+    shoulder_ccw = list(reversed(shoulder_pts))
+
+    # Full rear-bar XY profile (CCW in XY -> normal +Z), including (9.5, -6.0) so it matches step_yz cleanly!
+    bar_xy = ensure_ccw(
+        shoulder_ccw
+        + left_arc
+        + right_arc
+        + fillet_pts
+        + [(46.5, -2.20), (46.5, -3.45), (9.5, -3.45), (9.5, -6.0), (9.5, -8.0)]
+    )
+
+    # Front Z=3.00 XY profile (notched by hotshoe lower rail X=-9.0..9.5, Y=-8.0..-6.0 AND open-front groove X=8.5..9.5, Y=-5.55..-3.45):
+    front_xy = ensure_ccw(
+        shoulder_ccw
+        + left_arc
+        + right_arc
+        + fillet_pts
+        + [(46.5, -2.20), (46.5, -3.45), (MORTISE_X_BACK, -3.45), (MORTISE_X_BACK, MORTISE_Y_TOP), (9.5, MORTISE_Y_TOP), (9.5, -6.0), (-9.0, -6.0)]
+    )
+
+    frame_tris = []
+
+    # A) Rear face at Z = 0.00 (normal -Z; will be selectively chamfered to Z = -0.50 below!)
+    for p1, p2, p3 in ear_clip_ccw(bar_xy):
+        if cross2(p1, p2, p3) > 0:
+            p2, p3 = p3, p2
+        frame_tris.append(((p1[0], p1[1], 0.0), (p2[0], p2[1], 0.0), (p3[0], p3[1], 0.0)))
+
+    # B) Front face at Z = 3.00 (normal +Z)
+    for p1, p2, p3 in ear_clip_ccw(front_xy):
+        frame_tris.append(((p1[0], p1[1], 3.0), (p2[0], p2[1], 3.0), (p3[0], p3[1], 3.0)))
+
+    # C) Side walls of Rear Bar (Z = 0.00 -> Z = 3.00) for all perimeter edges EXCEPT:
+    #    - top edge (-10.0,-8.0) <-> (9.5,-8.0) (merged with hotshoe top face at Y=-8.0!)
+    #    - Part B seat edge (9.5,-3.45) <-> (46.5,-3.45) (triangulated with 2 hidden pockets!)
+    #    - right step wall (9.5,-8.0) <-> (9.5,-3.45): ONLY Y=-6.0..-3.45 is exposed at Z=0..3;
+    #      Y=-8.0..-6.0 continues forward into the hotshoe right side wall!
+    n_b = len(bar_xy)
+    for i in range(n_b):
+        p0, p1 = bar_xy[i], bar_xy[(i + 1) % n_b]
+        # Skip top edge Y=-8.0
+        if abs(p0[1] - (-8.0)) < 0.01 and abs(p1[1] - (-8.0)) < 0.01:
+            continue
+        # Skip Part B seat edge Y=-3.45
+        if abs(p0[1] - SHELF_Y_BOT) < 0.01 and abs(p1[1] - SHELF_Y_BOT) < 0.01:
+            continue
+        # Handle X=9.50 step wall (split at Y=-6.00; lower strip Y=-6.00..-3.45 has 1.0mm deep mortise pocket!)
+        if abs(p0[0] - 9.5) < 0.01 and abs(p1[0] - 9.5) < 0.01:
+            if min(p0[1], p1[1]) < -6.1:
+                continue
+            # L-shaped frame around the open-front groove (Y=-5.55..-3.45, Z=0.30..3.00) on X=9.50 (normal +X)
+            step_yz = [
+                (-6.0, 0.0), (SHELF_Y_BOT, 0.0), (SHELF_Y_BOT, MORTISE_Z0),
+                (MORTISE_Y_TOP, MORTISE_Z0), (MORTISE_Y_TOP, 3.0), (-6.0, 3.0)
+            ]
+            for q1, q2, q3 in ear_clip_ccw(ensure_ccw(step_yz)):
+                frame_tris.append(((9.5, q1[0], q1[1]), (9.5, q2[0], q2[1]), (9.5, q3[0], q3[1])))
+            # Groove back wall at X = 8.50 (normal +X)
+            back_yz = [(MORTISE_Y_TOP, MORTISE_Z0), (SHELF_Y_BOT, MORTISE_Z0), (SHELF_Y_BOT, 3.0), (MORTISE_Y_TOP, 3.0)]
+            for q1, q2, q3 in ear_clip_ccw(ensure_ccw(back_yz)):
+                frame_tris.append(((MORTISE_X_BACK, q1[0], q1[1]), (MORTISE_X_BACK, q2[0], q2[1]), (MORTISE_X_BACK, q3[0], q3[1])))
+            # Groove ceiling at Y = MORTISE_Y_TOP (-5.55, normal +Y DOWN)
+            emit_xz_tri(frame_tris, (MORTISE_X_BACK, MORTISE_Z0), (9.5, MORTISE_Z0), (9.5, 3.0), MORTISE_Y_TOP, normal_minus_y=False)
+            emit_xz_tri(frame_tris, (MORTISE_X_BACK, MORTISE_Z0), (9.5, 3.0), (MORTISE_X_BACK, 3.0), MORTISE_Y_TOP, normal_minus_y=False)
+            # Groove rear inner wall at Z = MORTISE_Z0 (normal +Z)
+            frame_tris.append(((MORTISE_X_BACK, MORTISE_Y_TOP, MORTISE_Z0), (9.5, SHELF_Y_BOT, MORTISE_Z0), (MORTISE_X_BACK, SHELF_Y_BOT, MORTISE_Z0)))
+            frame_tris.append(((MORTISE_X_BACK, MORTISE_Y_TOP, MORTISE_Z0), (9.5, MORTISE_Y_TOP, MORTISE_Z0), (9.5, SHELF_Y_BOT, MORTISE_Z0)))
+            continue
+        # Standard outer perimeter wall from Z=0.0 to Z=3.0 (outward normal for CCW bar_xy!)
+        v00 = (p0[0], p0[1], 0.0)
+        v10 = (p1[0], p1[1], 0.0)
+        v11 = (p1[0], p1[1], 3.0)
+        v01 = (p0[0], p0[1], 3.0)
+        frame_tris.append((v00, v10, v11))
+        frame_tris.append((v00, v11, v01))
+
+    # D) Part B Flat Seat at Y = SHELF_Y_BOT (-3.45, X=9.5..46.5, Z=0.0..3.0, plus open-front groove floor X=8.5..9.5, Z=0.3..3.0)
+    seat_outer = ensure_ccw([
+        (9.5, 0.0), (46.5, 0.0), (46.5, 3.0),
+        (MORTISE_X_BACK, 3.0), (MORTISE_X_BACK, MORTISE_Z0), (9.5, MORTISE_Z0)
+    ])
+    for p1, p2, p3 in triangulate_poly_with_holes(seat_outer, pockets_2d):
+        emit_xz_tri(frame_tris, p1, p2, p3, SHELF_Y_BOT, normal_minus_y=True)
+    for p_poly in pockets_2d:
+        add_y_wall(frame_tris, p_poly, SHELF_Y_BOT, POCKET_Y_BOT, inward=True)
+        for p1, p2, p3 in ear_clip_ccw(p_poly):
+            emit_xz_tri(frame_tris, p1, p2, p3, POCKET_Y_BOT, normal_minus_y=True)
+
+    # E) Hotshoe Lower Rail (Y=-8.0..-6.0, X=-9.0..9.5, Z=3.0..20.0 with R=2.0mm front corners!)
+    #    Combined top face at Y=-8.0 covers rear bar (-9.0..9.5, Z=0..3) + hotshoe lower rail (-9.0..9.5, Z=3..20)!
+    hs_low_2d = make_rounded_front_rect(-9.0, 9.5, 3.0, 20.0, r_front=2.0, n_arc=8)
+    idx_fr = hs_low_2d.index((9.5, 3.0))
+    hs_rot = hs_low_2d[idx_fr:] + hs_low_2d[:idx_fr]
+    top_y8_outer = ensure_ccw([(-9.0, 0.0), (9.5, 0.0)] + hs_rot)
+
+    # Hotshoe Upper Center Rail (Y=-9.0..-8.0, X=-6.0..6.45, R=1.5mm front corners, 30° rear ramp!)
+    # Bottom footprint starts at Z=0.25 (Y=-8.0) and ramps up 1.00mm over 1.73mm (30.0°) to Z=1.98 (Y=-9.0)!
+    hs_up_bot = make_rounded_front_rect(-6.0, 6.45, 0.25, 19.85, r_front=1.5, n_arc=8)
+    hs_up_top = make_rounded_front_rect(-6.0, 6.45, 1.98, 19.85, r_front=1.5, n_arc=8)
+
+    # Top face at Y = -8.00 (normal -Y UP) with cutout for upper center rail footprint
+    for p1, p2, p3 in triangulate_poly_with_holes(top_y8_outer, [hs_up_bot]):
+        emit_xz_tri(frame_tris, p1, p2, p3, -8.0, normal_minus_y=True)
+
+    # Upper center rail walls (30° rear ramp + planar tapered sides + vertical R=1.5 front) & flat top at Y=-9.0
+    n_up = len(hs_up_bot)
+    for i in range(n_up):
+        j = (i + 1) % n_up
+        vt0 = (hs_up_top[i][0], -9.0, hs_up_top[i][1])
+        vt1 = (hs_up_top[j][0], -9.0, hs_up_top[j][1])
+        vb0 = (hs_up_bot[i][0], -8.0, hs_up_bot[i][1])
+        vb1 = (hs_up_bot[j][0], -8.0, hs_up_bot[j][1])
+        frame_tris.append((vt0, vb0, vb1))
+        frame_tris.append((vt0, vb1, vt1))
+    for p1, p2, p3 in ear_clip_ccw(hs_up_top):
+        emit_xz_tri(frame_tris, p1, p2, p3, -9.0, normal_minus_y=True)
+
+    # Hotshoe Lower Rail underside at Y = -6.00 (normal +Y DOWN)
+    for p1, p2, p3 in ear_clip_ccw(hs_low_2d):
+        emit_xz_tri(frame_tris, p1, p2, p3, -6.0, normal_minus_y=False)
+
+    # Hotshoe Lower Rail outer vertical wall (Y=-8.0..-6.0):
+    #   - Right side extends back to Z=0.0 ((9.5, 0.0) -> (9.5, 3.0) -> front arc -> (-9.0, 3.0))!
+    wall_low_path = [(9.5, 0.0)] + hs_rot
+    for k in range(len(wall_low_path) - 1):
+        p0, p1 = wall_low_path[k], wall_low_path[k + 1]
+        vt0, vt1 = (p0[0], -8.0, p0[1]), (p1[0], -8.0, p1[1])
+        vb0, vb1 = (p0[0], -6.0, p0[1]), (p1[0], -6.0, p1[1])
+        frame_tris.append((vt0, vb1, vt1))
+        frame_tris.append((vt0, vb0, vb1))
+    # Close the tiny triangle/quad under (-9.0, 0.0..3.0)? No: (-10.0, 3.0) -> (-9.0, 3.0) at Y=-8.0 is already closed by front_xy!
+    # Wait: on right side X=9.5, Z=0..3, Y=-6.0 has NO bottom face (it's inside the bar!), so (9.5,0,-6)->(9.5,3,-6) connects to step_yz!
+    # Let's double check: step_yz had (-6.0, 0.0) -> (-6.0, 3.0), which matches wall_low_path[0..1] bottom edge! Exact match!
+
+    # F) Selective 2-step rear face chamfer (Z=0.00 -> Z=-0.50):
+    #    Keep Part B mating edges (Y=-3.45 top seat, X=9.50 step, X=46.50 right end) flush at 0.0mm inset!
+    def is_mating_edge(p0, p1):
+        if abs(p0[1] - SHELF_Y_BOT) < 0.01 and abs(p1[1] - SHELF_Y_BOT) < 0.01:
+            return True
+        if abs(p0[0] - 9.5) < 0.01 and abs(p1[0] - 9.5) < 0.01:
+            return True
+        if abs(p0[0] - 46.5) < 0.01 and abs(p1[0] - 46.5) < 0.01:
+            return True
+        return False
+
+    frame_tris = add_rear_face_chamfer(
+        frame_tris, mid_in=0.22, full_in=0.45, z_mid=Z_REAR_MID, z_full=Z_REAR,
+        is_fixed_edge=is_mating_edge
+    )
+    write_stl(frame_dst, frame_tris, b"Thumbrest Base Part A - Frame (R2 Hotshoe + Raised Shoulder + R2.5 Fillet)")
+
+    # ---------- PART B: Seamless Flush-Rear Top Plate (X=9.60..52.0, Z=-0.50..18.4) + 2 Underside Tenons ----------
+    raw_warped = [(warp_shelf_lobe(v1), warp_shelf_lobe(v2), warp_shelf_lobe(v3)) for v1, v2, v3 in raw_orig]
+    wing_top = [
+        t for t in raw_warped
+        if all(abs(v[1] - SHELF_Y_TOP) < 0.01 for v in t)
+        and min(v[0] for v in t) >= 13.5
+    ]
+    shelf_loops = extract_boundary_loops(wing_top)
+    shelf_outer_3d = max(shelf_loops, key=lambda l: abs(poly_area([(v[0], v[2]) for v in l])))
+    shelf_outer_2d = ensure_ccw([(v[0], v[2]) for v in shelf_outer_3d])
+
+    idx_14 = min(range(len(shelf_outer_2d)), key=lambda i: math.hypot(shelf_outer_2d[i][0]-14.0, shelf_outer_2d[i][1]-3.0))
+    rot = shelf_outer_2d[idx_14:] + shelf_outer_2d[:idx_14]
+    if rot[1][1] < 3.5:
+        rot = [rot[0]] + list(reversed(rot[1:]))
+    front_wing_pts = []
+    for p in rot:
+        front_wing_pts.append(p)
+        if p[0] <= 46.6 and p[1] < 0.10:
+            break
+
+    # Build flush rear edge at Z = Z_REAR (-0.50) from right rounded wing all the way to X = 9.55,
+    # PLUS the 1.0mm interlocking left tongue (X = 8.58..9.55, Z = 0.42..3.00) matching the open-front groove,
+    # PLUS a smooth R=3.0mm concave fillet connecting the Z=3.00 front edge to the left wing shoulder!
+    r_b_fillet = 3.00
+    f_cz = 3.00 + r_b_fillet  # 6.00
+    # Find the first point on front_wing_pts above Z=5.30 where the R=3.0 arc joins tangentially
+    join_idx = next(i for i, p in enumerate(front_wing_pts) if p[1] >= 5.30)
+    jx, jz = front_wing_pts[join_idx]
+    f_cx = jx - math.sqrt(max(0.0, r_b_fillet * r_b_fillet - (jz - f_cz) ** 2))
+    a_fil_start = -math.pi * 0.5
+    a_fil_end = math.atan2(jz - f_cz, jx - f_cx)
+    n_fil = 10
+    b_fillet_pts = [
+        round2((f_cx + r_b_fillet * math.cos(a_fil_start + (a_fil_end - a_fil_start) * k / n_fil),
+                f_cz + r_b_fillet * math.sin(a_fil_start + (a_fil_end - a_fil_start) * k / n_fil)))
+        for k in range(n_fil)  # exclude last point (equals front_wing_pts[join_idx])
+    ]
+
+    plate_outline = [
+        (9.55, Z_REAR), (9.55, 0.42), (8.58, 0.42), (8.58, 3.00)
+    ] + b_fillet_pts
+    for p in front_wing_pts[join_idx:]:
+        px, pz = p
+        if px > 46.5 and pz < 3.0:
+            # Smoothly map Z in [0.0..3.0] -> [-0.50..3.0] on the right wing rear curve so it meets (46.5, -0.50) smoothly!
+            pz = round(Z_REAR + (pz / 3.0) * (3.0 - Z_REAR), 4)
+            plate_outline.append((px, pz))
+        elif px <= 46.60 and pz < 0.10:
+            plate_outline.append((46.50, Z_REAR))
+        else:
+            plate_outline.append((px, pz))
+
+    clean_plate = []
+    for p in plate_outline:
+        # Filter out the tiny original-STL backtrack/dent vertices around (48.5..49.1, 8.87..9.16)
+        if 48.20 < p[0] < 49.30 and 8.70 < p[1] < 9.25:
+            continue
+        if not clean_plate or math.hypot(p[0]-clean_plate[-1][0], p[1]-clean_plate[-1][1]) > 1e-3:
+            clean_plate.append(p)
+    if math.hypot(clean_plate[0][0]-clean_plate[-1][0], clean_plate[0][1]-clean_plate[-1][1]) < 1e-3:
+        clean_plate.pop()
+    plate_outer_2d = ensure_ccw(clean_plate)
+
+    keyhole_poly = make_parallel_keyhole_poly(PIVOT_X, PIVOT_Z, BORE_R, TRACK_R - 0.05, KEY_ANGLES_DEG, KEY_HALF_W, n_arc=14, n_tip=6)
+    track_poly   = make_circle_poly(PIVOT_X, PIVOT_Z, TRACK_R, 48)
+    slot_poly, slot_notched_poly, notch_in, notch_out = make_arc_slot_with_notch(
+        PIVOT_X, PIVOT_Z, ARC_R, ARC_HALF_W, ARC_A_ASSY, ARC_A1,
+        notch_i0=1, notch_i1=4, r_notch_out=NOTCH_R_OUT, n_arc=48, n_cap=10
+    )
+
+    plate_tris = []
+    # Refined 2-step rounded top perimeter bevel (~R1.0 look: 0.45mm horizontal x 0.50mm vertical, support-free!)
+    # Keep the left mating edge & 1.0mm interlocking tongue (X <= 9.60) completely un-beveled so it locks tightly!
+    def is_plate_left_mating(p0, p1):
+        return p0[0] <= 9.60 and p1[0] <= 9.60
+
+    p_b0 = plate_outer_2d
+    p_b1 = ensure_ccw(offset_polygon_selective(p_b0, 0.18, is_plate_left_mating))
+    p_b2 = ensure_ccw(offset_polygon_selective(p_b0, 0.45, is_plate_left_mating))
+
+    y_top = SHELF_Y_TOP                  # -5.45 (flat build-plate face)
+    y_b1  = round(SHELF_Y_TOP + 0.25, 4) # -5.20
+    y_b0  = round(SHELF_Y_TOP + 0.50, 4) # -4.95 (joins vertical outer wall)
+
+    n_pl = len(p_b0)
+    r_top = [(p[0], y_top, p[1]) for p in p_b2]
+    r_m1  = [(p[0], y_b1,  p[1]) for p in p_b1]
+    r_m0  = [(p[0], y_b0,  p[1]) for p in p_b0]
+    r_bot = [(p[0], SHELF_Y_BOT, p[1]) for p in p_b0]
+
+    def stitch_plate_rings(rA, rB):
+        for i in range(n_pl):
+            j = (i + 1) % n_pl
+            plate_tris.append((rA[i], rB[j], rA[j]))
+            plate_tris.append((rA[i], rB[i], rB[j]))
+
+    stitch_plate_rings(r_top, r_m1)  # Top bevel step 1 (45° bed-facing)
+    stitch_plate_rings(r_m1,  r_m0)  # Top bevel step 2 (54° smooth blend into side wall)
+    stitch_plate_rings(r_m0,  r_bot) # Lower vertical outer wall
+
+    # 100% SEAMLESS flat top face (Y = -5.45) inside the refined bevel
+    for p1, p2, p3 in triangulate_poly_with_holes(p_b2, [keyhole_poly, slot_poly]):
+        emit_xz_tri(plate_tris, p1, p2, p3, SHELF_Y_TOP, normal_minus_y=True)
+    # Bottom face (Y = -3.45) with cutouts for track, arc slot, AND the 2 underside tenons!
+    for p1, p2, p3 in triangulate_poly_with_holes(plate_outer_2d, [track_poly, slot_notched_poly] + tenons_2d):
+        emit_xz_tri(plate_tris, p1, p2, p3, SHELF_Y_BOT, normal_minus_y=False)
+    # Stitch the 2 underside locating tenons (Y = -3.45 down to TENON_Y_BOT = -2.05)
+    for t_poly in tenons_2d:
+        add_y_wall(plate_tris, t_poly, SHELF_Y_BOT, TENON_Y_BOT, inward=False)
+        for p1, p2, p3 in ear_clip_ccw(t_poly):
+            emit_xz_tri(plate_tris, p1, p2, p3, TENON_Y_BOT, normal_minus_y=False)
+    # Internal keyhole, bayonet track, and stepped arc slot walls
+    add_y_wall(plate_tris, keyhole_poly, SHELF_Y_TOP, WEB_Y_BOT, inward=True)
+    for p1, p2, p3 in triangulate_poly_with_holes(track_poly, [keyhole_poly]):
+        emit_xz_tri(plate_tris, p1, p2, p3, WEB_Y_BOT, normal_minus_y=False)
+    add_y_wall(plate_tris, track_poly, WEB_Y_BOT, SHELF_Y_BOT, inward=True)
+    add_y_wall(plate_tris, slot_poly, SHELF_Y_TOP, NOTCH_Y, inward=True)
+    add_y_wall(plate_tris, slot_notched_poly, NOTCH_Y, SHELF_Y_BOT, inward=True)
+    for k in range(len(notch_in) - 1):
+        emit_xz_tri(plate_tris, notch_in[k], notch_out[k], notch_out[k + 1], NOTCH_Y, normal_minus_y=False)
+        emit_xz_tri(plate_tris, notch_in[k], notch_out[k + 1], notch_in[k + 1], NOTCH_Y, normal_minus_y=False)
+
+    write_stl(plate_dst, plate_tris, b"Thumbrest Base Part B - Flush-Rear Flat Top Plate + Underside Keys")
+    return frame_tris, plate_tris
+
+
+# -------------------- 2. Watertight Flat-Top Lever (Bayonet Tabs + Stopper Pin) --------------------
+
+def cubic_bezier(p0, p1, p2, p3, n):
+    pts = []
+    for i in range(n + 1):
+        t = i / n
+        mt = 1.0 - t
+        x = mt**3*p0[0] + 3*mt**2*t*p1[0] + 3*mt*t**2*p2[0] + t**3*p3[0]
+        z = mt**3*p0[1] + 3*mt**2*t*p1[1] + 3*mt*t**2*p2[1] + t**3*p3[1]
+        pts.append((x, z))
+    return pts
+
+
+def offset_polygon_inward(poly, d):
+    n = len(poly)
+    out = []
+    for i in range(n):
+        p_prev, p_curr, p_next = poly[(i-1)%n], poly[i], poly[(i+1)%n]
+        e1x, e1z = p_curr[0]-p_prev[0], p_curr[1]-p_prev[1]
+        e2x, e2z = p_next[0]-p_curr[0], p_next[1]-p_curr[1]
+        l1 = math.hypot(e1x, e1z) or 1.0
+        l2 = math.hypot(e2x, e2z) or 1.0
+        n1x, n1z = -e1z/l1, e1x/l1
+        n2x, n2z = -e2z/l2, e2x/l2
+        bx, bz = n1x+n2x, n1z+n2z
+        bl = math.hypot(bx, bz) or 1.0
+        bx, bz = bx/bl, bz/bl
+        dot = max(0.35, bx*n1x + bz*n1z)
+        scale = min(d / dot, d * 1.8)
+        out.append(round2((p_curr[0] + bx * scale, p_curr[1] + bz * scale)))
+    return out
+
+
+def build_lever(dst_path):
+    tris = []
+    cos_s = math.cos(START_OFFSET_RAD)
+    sin_s = math.sin(START_OFFSET_RAD)
+
+    def uv_to_xz(u, v):
+        dx, dz = -u, -v
+        rx = dx * cos_s - dz * sin_s
+        rz = dx * sin_s + dz * cos_s
+        return round2((PIVOT_X + rx, PIVOT_Z + rz))
+
+    hub_r = 5.05
+    uv_pts = []
+    n_hub = 32
+    a_start = math.radians(108.0)  # Convex Magatama back tangent point on hub
+    a_end   = math.radians(328.0)  # Smooth concave inner neck tangent point on hub
+    for i in range(n_hub + 1):
+        a = a_start + (a_end - a_start) * i / n_hub
+        uv_pts.append((hub_r * math.cos(a), hub_r * math.sin(a)))
+
+    # Exact hub circle tangents: at angle a, CCW tangent is (-sin(a), cos(a))
+    p_end   = (hub_r * math.cos(a_end),   hub_r * math.sin(a_end))
+    p_start = (hub_r * math.cos(a_start), hub_r * math.sin(a_start))
+    t_end   = (-math.sin(a_end),   math.cos(a_end))
+    t_start = (-math.sin(a_start), math.cos(a_start))
+
+    # Concave inner belly (Magatama inner curve)
+    inner_c1 = cubic_bezier(
+        p_end,
+        (p_end[0] + 3.4 * t_end[0], p_end[1] + 3.4 * t_end[1]),
+        (11.5, 2.4),
+        (17.2, 4.0),
+        14
+    )
+    inner_c2 = cubic_bezier((17.2, 4.0), (21.4, 4.8), (24.6, 5.2), (26.6, 5.6), 10)
+    tip_c    = cubic_bezier((26.6, 5.6), (28.6, 6.3), (28.5, 10.2), (26.0, 10.7), 12)
+    # Single continuous CONVEX outer back (Magatama outer curve — zero concavity, tangent into hub at 108°!)
+    outer_c  = cubic_bezier(
+        (26.0, 10.7),
+        (17.5, 12.2),
+        (p_start[0] - 8.5 * t_start[0], p_start[1] - 8.5 * t_start[1]),
+        p_start,
+        24
+    )
+
+    uv_pts.extend(inner_c1[1:])
+    uv_pts.extend(inner_c2[1:])
+    uv_pts.extend(tip_c[1:])
+    uv_pts.extend(outer_c[1:-1])
+
+    poly_outer = ensure_ccw([uv_to_xz(u, v) for u, v in uv_pts])
+
+    top_ch = 0.55
+    bot_ch_mid_d = 0.30
+    bot_ch_in_d  = 0.75
+
+    poly_top_in  = ensure_ccw(offset_polygon_inward(poly_outer, top_ch))
+    poly_bot_mid = ensure_ccw(offset_polygon_inward(poly_outer, bot_ch_mid_d))
+    poly_bot_in  = ensure_ccw(offset_polygon_inward(poly_outer, bot_ch_in_d))
+
+    def y_bot_at(x, z):
+        r = math.hypot(x - PIVOT_X, z - PIVOT_Z)
+        t = max(0.0, min(1.0, (r - 7.0) / 21.5))
+        s = t * t * (3.0 - 2.0 * t)
+        return round(LEVER_Y_BOT - 0.50 * s, 4)
+
+    n_p = len(poly_outer)
+    ring_ti, ring_to, ring_bo, ring_bm, ring_bi = [], [], [], [], []
+    for i in range(n_p):
+        ox, oz = poly_outer[i]
+        tix, tiz = poly_top_in[i]
+        bmx, bmz = poly_bot_mid[i]
+        bix, biz = poly_bot_in[i]
+        yb_o = y_bot_at(ox, oz)
+        yb_m = y_bot_at(bmx, bmz)
+        yb_i = y_bot_at(bix, biz)
+
+        ring_ti.append((tix, LEVER_Y_TOP, tiz))
+        ring_to.append((ox,  round(LEVER_Y_TOP + top_ch, 4), oz))
+        ring_bo.append((ox,  round(yb_o - 0.75, 4), oz))
+        ring_bm.append((bmx, round(yb_m - 0.30, 4), bmz))
+        ring_bi.append((bix, yb_i, biz))
+
+    def stitch_rings(rA, rB):
+        for i in range(n_p):
+            j = (i + 1) % n_p
+            tris.append((rA[i], rB[j], rA[j]))
+            tris.append((rA[i], rB[i], rB[j]))
+
+    stitch_rings(ring_ti, ring_to)
+    stitch_rings(ring_to, ring_bo)
+    stitch_rings(ring_bo, ring_bm)
+    stitch_rings(ring_bm, ring_bi)
+
+    # 100% flat top face (normal -Y)
+    for p1, p2, p3 in ear_clip_ccw(poly_top_in):
+        emit_xz_tri(tris, p1, p2, p3, LEVER_Y_TOP, normal_minus_y=True)
+
+    # Bottom face with TWO exact cutouts: pivot shaft (r=2.00) and stopper pin (r=0.90 at 221°)
+    shaft_poly = make_circle_poly(PIVOT_X, PIVOT_Z, SHAFT_R, 36)
+    pin_cx = round(PIVOT_X + ARC_R * math.cos(ARC_A0), 4)
+    pin_cz = round(PIVOT_Z + ARC_R * math.sin(ARC_A0), 4)
+    pin_poly = make_circle_poly(pin_cx, pin_cz, PIN_R, 24)
+
+    for p1, p2, p3 in triangulate_poly_with_holes(poly_bot_in, [shaft_poly, pin_poly]):
+        v1 = (p1[0], y_bot_at(p1[0], p1[1]), p1[1])
+        v2 = (p2[0], y_bot_at(p2[0], p2[1]), p2[1])
+        v3 = (p3[0], y_bot_at(p3[0], p3[1]), p3[1])
+        if cross2(p1, p2, p3) > 0:
+            v2, v3 = v3, v2
+        tris.append((v1, v2, v3))
+
+    # Bayonet shaft neck (LEVER_Y_BOT=-6.15 to TAB_Y_TOP=-4.75)
+    add_y_wall(tris, shaft_poly, LEVER_Y_BOT, TAB_Y_TOP, inward=False)
+
+    # Bayonet parallel-sided lugs (TAB_Y_TOP=-4.88 to TAB_Y_BOT=-4.08, 0.80mm thick, 2.00mm wide root-to-tip!)
+    # In 0° folded pose, lugs are at KEY_ANGLES_DEG - ASSEMBLY_OFFSET_DEG = (26°, 206°),
+    # so rotating by -26° aligns them dead-center with the (0°, 180°) keyhole notches!
+    tab_angles = tuple(a - ASSEMBLY_OFFSET_DEG for a in KEY_ANGLES_DEG)
+    tab_poly = make_parallel_keyhole_poly(PIVOT_X, PIVOT_Z, SHAFT_R + 0.04, TAB_R, tab_angles, TAB_HALF_W, n_arc=14, n_tip=6)
+
+    # Top horizontal locking ledge of bayonet tabs (Y = TAB_Y_TOP = -4.75, normal -Y)
+    for p1, p2, p3 in triangulate_poly_with_holes(tab_poly, [shaft_poly]):
+        emit_xz_tri(tris, p1, p2, p3, TAB_Y_TOP, normal_minus_y=True)
+
+    # Outer side wall of bayonet flange (TAB_Y_TOP=-4.75 to TAB_Y_BOT=-4.15)
+    add_y_wall(tris, tab_poly, TAB_Y_TOP, TAB_Y_BOT, inward=False)
+
+    # Flat bottom cap of bayonet shaft/tabs (Y = TAB_Y_BOT = -4.15, normal +Y)
+    for p1, p2, p3 in ear_clip_ccw(tab_poly):
+        emit_xz_tri(tris, p1, p2, p3, TAB_Y_BOT, normal_minus_y=False)
+
+    # Stopper pin outer wall + bottom cap
+    add_y_wall(tris, pin_poly, LEVER_Y_BOT, PIN_Y_BOT, inward=False)
+    for i in range(24):
+        emit_xz_tri(tris, (pin_cx, pin_cz), pin_poly[i], pin_poly[(i+1)%24], PIN_Y_BOT, normal_minus_y=False)
+
+    write_stl(dst_path, tris, b"Thumbrest Flat-Top Bayonet-Lock Lever (Watertight)")
+    return tris
+
+
+# -------------------- 3. Watertight 3-Axis Keyed Glue-in Lock Plug --------------------
+
+def build_lock_plug(dst_path):
+    """
+    3-axis positively keyed glue-in arc stopper plug:
+      - Upper body (Y=-5.95..-5.05): smooth arc filling 193°..201.6° (W=1.84mm) to stop the Φ1.8mm pin at 221.0° (0°).
+      - Lower flange (Y=-5.05..-4.05): includes outer locating key (194.1°..201.6°, r_out=7.48mm)
+        that inserts from the bottom (+Y) into the base's stepped pocket (193°..203.9°, r_out=7.60mm, Y=-5.00..-4.00)
+        and bottoms out cleanly on the Y=-5.00 ceiling. Zero wobble in X, Y, or Z!
+    """
+    # n_arc=8 over 195°..202.8° (~0.975°/step): key spans indices 3..7 (197.9°..201.8°), strictly inside base notch (197.7°..205.8°)!
+    plug_upper, plug_lower, step_in, step_out = make_arc_slot_with_notch(
+        PIVOT_X, PIVOT_Z, ARC_R, PLUG_HALF_W, PLUG_A0, PLUG_A1,
+        notch_i0=3, notch_i1=7, r_notch_out=PLUG_KEY_R_OUT, n_arc=8, n_cap=10
+    )
+    tris = []
+    # Upper section wall (PLUG_Y_TOP=-5.95 to PLUG_Y_STEP=-5.05) + top cap
+    add_y_wall(tris, plug_upper, PLUG_Y_TOP, PLUG_Y_STEP, inward=False)
+    for p1, p2, p3 in ear_clip_ccw(plug_upper):
+        emit_xz_tri(tris, p1, p2, p3, PLUG_Y_TOP, normal_minus_y=True)
+
+    # Horizontal step shoulder at Y=PLUG_Y_STEP (-5.05, normal -Y, butts against base Y=-5.00 ceiling)
+    for k in range(len(step_in) - 1):
+        emit_xz_tri(tris, step_in[k], step_out[k], step_out[k + 1], PLUG_Y_STEP, normal_minus_y=True)
+        emit_xz_tri(tris, step_in[k], step_out[k + 1], step_in[k + 1], PLUG_Y_STEP, normal_minus_y=True)
+
+    # Lower section wall (PLUG_Y_STEP=-5.05 to PLUG_Y_BOT=-4.05) + flat bottom cap (bed-facing for support-free printing!)
+    add_y_wall(tris, plug_lower, PLUG_Y_STEP, PLUG_Y_BOT, inward=False)
+    for p1, p2, p3 in ear_clip_ccw(plug_lower):
+        emit_xz_tri(tris, p1, p2, p3, PLUG_Y_BOT, normal_minus_y=False)
+
+    write_stl(dst_path, tris, b"Thumbrest 3-Axis Keyed Glue-In Lock Plug (Watertight)")
+    return tris
+
+
+def check_manifold(path):
+    tris = read_stl(path)
+    dir_edges = Counter()
+    undir_edges = Counter()
+    degen = 0
+    for v1, v2, v3 in tris:
+        if v1 == v2 or v2 == v3 or v3 == v1:
+            degen += 1
+            continue
+        for a, b in ((v1, v2), (v2, v3), (v3, v1)):
+            dir_edges[(a, b)] += 1
+            undir_edges[tuple(sorted((a, b)))] += 1
+    non_man = sum(1 for c in undir_edges.values() if c != 2)
+    unmatched = sum(1 for (a, b), c in dir_edges.items() if dir_edges.get((b, a), 0) != c)
+    vol = sum(
+        (v1[0]*(v2[1]*v3[2]-v2[2]*v3[1]) + v1[1]*(v2[2]*v3[0]-v2[0]*v3[2]) + v1[2]*(v2[0]*v3[1]-v2[1]*v3[0])) / 6.0
+        for v1, v2, v3 in tris
+    )
+    print(f"{path:26s}: tris={len(tris):5d}, degen={degen}, non_manifold={non_man}, unmatched_dir={unmatched}, vol={vol:.1f} mm^3")
+
+
+if __name__ == '__main__':
+    build_modified_base('thumbrest.stl', 'thumbrest_base_mod.stl')
+    build_split_base('thumbrest.stl', 'thumbrest_base_frame.stl', 'thumbrest_base_plate.stl')
+    build_lever('thumbrest_lever.stl')
+    build_lock_plug('thumbrest_lock_plug.stl')
+    check_manifold('thumbrest_base_mod.stl')
+    check_manifold('thumbrest_base_frame.stl')
+    check_manifold('thumbrest_base_plate.stl')
+    check_manifold('thumbrest_lever.stl')
+    check_manifold('thumbrest_lock_plug.stl')

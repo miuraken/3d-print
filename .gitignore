@@ -1,0 +1,10 @@
+.DS_Store
+__pycache__/
+*.pyc
+
+# 重複・旧試作ファイル
+thumbrest.html
+thumbrest0.1.stl
+thumbrest_base_mod.stl
+thumbrest_m2_screw_ref.stl
+thumbrest_retainer.stl
