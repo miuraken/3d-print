@@ -358,12 +358,13 @@ html = f'''<!DOCTYPE html>
     <div class="card">
       <div class="card-title">設計仕様サマリー（4パーツ分割・高強度）</div>
       <ul class="spec-list">
-        <li><span>ベース分割方式</span><span>上面1枚フラット + 裏面隠しダボ×2</span></li>
-        <li><span>棚プレート高さ</span><span>Y=-5.45〜-3.45 (厚2.0mm完全フラット)</span></li>
+        <li><span>ベース分割方式</span><span>上面1枚フラット + 隠しダボ×2 (深2.4mm)</span></li>
+        <li><span>棚プレート高さ</span><span>Y=-6.45〜-3.45 (厚3.0mm・ウェブ1.5mm)</span></li>
+        <li><span>レバー厚 / 全高</span><span>ハブ4.2mm / 先端3.7mm (Y=-10.80)</span></li>
         <li><span>組込角度 / 可動域</span><span>-26°組込 / 0°〜103° (221°〜324°)</span></li>
-        <li><span>軸 / 平行キー爪</span><span>Φ4.5 / 根元幅2.0×厚0.80mm (0°/180°)</span></li>
-        <li><span>ストッパー円弧溝</span><span>R5.75 × W2.0 mm (195°〜324°)</span></li>
-        <li><span>接着ロックパーツ</span><span>3軸キー段付き (195°〜202.8°)</span></li>
+        <li><span>軸 / 平行キー爪</span><span>Φ4.5(根元45°補強) / 幅2.0×厚1.30mm</span></li>
+        <li><span>ストッパー円弧溝</span><span>R5.95 × W2.4mm (Φ2.2mmピン)</span></li>
+        <li><span>接着ロックパーツ</span><span>3軸キー段付き (高2.9mm・195°〜199.5°)</span></li>
       </ul>
       <div class="legend">
         <span><i class="dot" style="background:#4b83c3"></i>ベースA(枠)</span>
