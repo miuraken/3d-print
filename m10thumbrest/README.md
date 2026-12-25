@@ -15,9 +15,10 @@
 |---|---|
 | `build_thumbrest.py` | 全 STL をパラメトリック生成（印刷用 4 STL は回転不要な `Z = 0` 下面直置き姿勢で出力）し、マニフォールド検証（`check_manifold`）を実行するメインスクリプト |
 | `generate_viewer.py` | 印刷姿勢の 4 STL を組立座標へ逆変換して WebGL2 ビューワー（`index.html` と `thumbrest.html`）を生成。ダウンロードボタンからは印刷姿勢の STL をそのまま取得可能 |
-| `slice_mk4_pla.py` / `mk4_pla.ini` | オブジェクト別設定付き 3MF（`thumbrest_mk4_pla.3mf`）および Prusa MK4 PLA 用 G-code 群（一括・3点・各パーツ単体）を `gcode/` へ一括生成 |
+| `slice_mk4_pla.py` / `mk4_pla.ini` / `mk4_esun_pla_plus.ini` | オブジェクト別設定付き 3MF（`thumbrest_mk4_pla.3mf`）および Prusa MK4 用 G-code 群（通常 PLA 用 `gcode/` と eSUN PLA+ 糸引き対策用 `gcode/eSUN/` の各 6 種）を一括生成 |
 | `thumbrest_mk4_pla.3mf` | 全 4 パーツを 1 枚のビルドプレートに配置した PrusaSlicer プロジェクト（ベッド `60℃`、ノズル `220℃`、通常ファン `75〜80%`＋動的 `100%`、`100% rectilinear`、レバー爪のみ `snug` サポート、全パーツブリムなし） |
-| `gcode/*.gcode` | Prusa MK4 PLA 実印刷用 G-code 一式（全 4 パーツ一括 `thumbrest_mk4_pla.gcode`、ベースB＋レバー＋ロックプラグ 3 点 `thumbrest_mk4_pla_plate_lever_plug.gcode`、および各パーツ単体 4 種） |
+| `gcode/*.gcode` | 通常 PLA（Printforge 等）向け Prusa MK4 実印刷用 G-code 一式（全 4 パーツ一括・3 点再印刷用・各パーツ単体 4 種） |
+| `gcode/eSUN/*.gcode` | **eSUN PLA+（黒など）向け** 糸引き・粘つき対策済み G-code 一式（1 層目 `215℃`→2 層目以降 `210℃`、ファン `100%`、流量 `0.98`、リトラクション `1.0 mm / 40 mm/s`、外周横断回避 ON、全 6 種） |
 | `thumbrest.html` / `index.html` | ブラウザで開くだけで動作する 3D 可動ビューワー（XYZ 軸ラベル、`-26°〜103°` レバースライダー、分解表示、X-Ray 透過、ロックプラグ ON/OFF、各 STL ダウンロードボタン付き）。**ユーザーが主に閲覧しているのは `thumbrest.html`** |
 
 ### 出力 STL（現行・印刷用 4 パーツ：すべて `Z = 0` 印刷姿勢で出力済み）

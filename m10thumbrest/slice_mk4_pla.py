@@ -1,13 +1,15 @@
 #!/usr/bin/env python3
 """
 Build PrusaSlicer 3MF projects and slice them into Prusa MK4 PLA G-code files
-inside the gcode/ directory:
-  1. gcode/thumbrest_mk4_pla.gcode                  (all 4 parts; also saves thumbrest_mk4_pla.3mf)
-  2. gcode/thumbrest_mk4_pla_plate_lever_plug.gcode (3 parts: Base B + Lever + Lock Plug)
-  3. gcode/thumbrest_base_frame_mk4_pla.gcode       (Base A only, centered on MK4 bed)
-  4. gcode/thumbrest_base_plate_mk4_pla.gcode       (Base B only, centered on MK4 bed)
-  5. gcode/thumbrest_lever_mk4_pla.gcode            (Lever only, centered on MK4 bed)
-  6. gcode/thumbrest_lock_plug_mk4_pla.gcode        (Lock Plug only, centered on MK4 bed)
+inside gcode/ (standard PLA) and gcode/eSUN/ (eSUN PLA+ anti-stringing profile).
+
+Each profile outputs 6 G-code files:
+  1. all 4 parts bundled (standard profile also saves thumbrest_mk4_pla.3mf)
+  2. 3 parts bundled: Base B + Lever + Lock Plug
+  3. Base A only (centered on MK4 bed)
+  4. Base B only (centered on MK4 bed)
+  5. Lever only (centered on MK4 bed)
+  6. Lock Plug only (centered on MK4 bed)
 
 Per-object overrides:
   - thumbrest_base_frame.stl : no supports (clean 1.6mm pocket bridges), no brim
@@ -28,6 +30,23 @@ from datetime import date
 
 GCODE_DIR = 'gcode'
 BED_CENTER = (125.0, 105.0, 0.0)
+
+PROFILES = [
+    {
+        'name': 'MK4 PLA',
+        'ini': 'mk4_pla.ini',
+        'out_dir': GCODE_DIR,
+        'tag': 'mk4_pla',
+        'save_all_3mf': 'thumbrest_mk4_pla.3mf',
+    },
+    {
+        'name': 'MK4 eSUN PLA+',
+        'ini': 'mk4_esun_pla_plus.ini',
+        'out_dir': os.path.join(GCODE_DIR, 'eSUN'),
+        'tag': 'mk4_esun_pla_plus',
+        'save_all_3mf': None,
+    },
+]
 
 LEVER_OVERRIDES = {
     'support_material': '1',
@@ -97,30 +116,10 @@ PARTS_PLATE_LEVER_PLUG = [
 ]
 
 SINGLE_PARTS = [
-    (
-        'thumbrest_base_frame.stl',
-        'thumbrest_base_frame_mk4_pla.gcode',
-        NO_SUPPORT_OVERRIDES,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base A Frame)',
-    ),
-    (
-        'thumbrest_base_plate.stl',
-        'thumbrest_base_plate_mk4_pla.gcode',
-        NO_SUPPORT_OVERRIDES,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base B Plate)',
-    ),
-    (
-        'thumbrest_lever.stl',
-        'thumbrest_lever_mk4_pla.gcode',
-        LEVER_OVERRIDES,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Lever)',
-    ),
-    (
-        'thumbrest_lock_plug.stl',
-        'thumbrest_lock_plug_mk4_pla.gcode',
-        NO_SUPPORT_OVERRIDES,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Lock Plug)',
-    ),
+    ('thumbrest_base_frame.stl', 'thumbrest_base_frame', NO_SUPPORT_OVERRIDES, 'Base A Frame'),
+    ('thumbrest_base_plate.stl', 'thumbrest_base_plate', NO_SUPPORT_OVERRIDES, 'Base B Plate'),
+    ('thumbrest_lever.stl',      'thumbrest_lever',      LEVER_OVERRIDES,      'Lever'),
+    ('thumbrest_lock_plug.stl',  'thumbrest_lock_plug',  NO_SUPPORT_OVERRIDES, 'Lock Plug'),
 ]
 
 
@@ -278,30 +277,33 @@ def slice_bundle(ini_path, out_3mf, out_gcode, parts, title):
             os.remove(tmp_path)
 
 
-def main():
-    ini_path = 'mk4_pla.ini'
-    os.makedirs(GCODE_DIR, exist_ok=True)
+def slice_profile(prof):
+    ini_path = prof['ini']
+    out_dir = prof['out_dir']
+    tag = prof['tag']
+    pname = prof['name']
+    os.makedirs(out_dir, exist_ok=True)
 
-    # 1. All 4 parts bundled (also refreshes thumbrest_mk4_pla.3mf)
+    # 1. All 4 parts bundled
     slice_bundle(
         ini_path,
-        'thumbrest_mk4_pla.3mf',
-        os.path.join(GCODE_DIR, 'thumbrest_mk4_pla.gcode'),
+        prof['save_all_3mf'],
+        os.path.join(out_dir, f'thumbrest_{tag}.gcode'),
         PARTS_ALL,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - All 4 Parts)',
+        f'Leica M10/M11 Folding Thumbrest ({pname} - All 4 Parts)',
     )
 
     # 2. 3-part reprint bundle (Base B + Lever + Lock Plug)
     slice_bundle(
         ini_path,
         None,
-        os.path.join(GCODE_DIR, 'thumbrest_mk4_pla_plate_lever_plug.gcode'),
+        os.path.join(out_dir, f'thumbrest_{tag}_plate_lever_plug.gcode'),
         PARTS_PLATE_LEVER_PLUG,
-        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base B + Lever + Lock Plug)',
+        f'Leica M10/M11 Folding Thumbrest ({pname} - Base B + Lever + Lock Plug)',
     )
 
     # 3. Individual single-part G-code files (each centered on the MK4 bed)
-    for stl_file, gcode_name, overrides, title in SINGLE_PARTS:
+    for stl_file, base_name, overrides, label in SINGLE_PARTS:
         part = [{
             'id': 1,
             'file': stl_file,
@@ -311,10 +313,18 @@ def main():
         slice_bundle(
             ini_path,
             None,
-            os.path.join(GCODE_DIR, gcode_name),
+            os.path.join(out_dir, f'{base_name}_{tag}.gcode'),
             part,
-            title,
+            f'Leica M10/M11 Folding Thumbrest ({pname} - {label})',
         )
+
+
+def main():
+    filters = [a.lower() for a in sys.argv[1:]]
+    for prof in PROFILES:
+        if filters and not any(f in prof['tag'].lower() or f in prof['out_dir'].lower() for f in filters):
+            continue
+        slice_profile(prof)
 
 
 if __name__ == '__main__':
