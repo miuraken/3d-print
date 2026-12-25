@@ -245,15 +245,15 @@ def build_detent_outer_segment(cx, cz, r_out):
       - Zero spring deflection (+0.10mm clearance) at 0° (221°) & 103° (324°) rest stops -> zero PLA creep!
     """
     a_mid = 272.5
-    beam_t = 0.80     # 2 crisp continuous Arachne perimeters (~0.40mm each)
+    beam_t = 0.90     # 2 crisp continuous Arachne perimeters @ 0.45mm (+42% stiffness vs 0.80mm!)
     slit_w = 0.85     # clean open relief slit (never fuses @ 0.4mm nozzle)
-    bump_h = 0.30     # r_peak=6.85mm -> throat=2.10mm for Φ2.20 pin (δ=0.10..0.20mm, strain ~1.05% nominal)
+    bump_h = 0.52     # r_peak=6.63mm -> throat=1.88mm for Φ2.20 pin (crisp ~70..100gf thumb-tip snap!)
     a_open = 221.5    # smooth R-filleted opening shoulder just past 221° rest stop
     a_tip  = 230.0
-    a_bump = 233.0
-    bump_half = 4.5
-    a_root = 259.5    # leaves a sturdy ~3.8mm wide solid center anchor bridge between the two slit roots
-    r_root = 9.05     # Z_min=3.29mm -> strictly clear in front of Base A Z=3.00 glue seat!
+    a_bump = 233.5    # 12.5° past 221° folded -> rest clearance +0.10mm (zero PLA creep!)
+    bump_half = 4.2   # snappier raised-cosine cam ramp
+    a_root = 262.0    # leaves sturdy 2.79mm wide solid center anchor bridge
+    r_root = 9.05     # Z_min=3.15mm -> strictly clear in front of Base A Z=3.00 glue seat!
 
     def beam_r(u):
         r0 = r_out + beam_t * 0.5
@@ -1238,23 +1238,30 @@ def build_split_base(src_path, frame_dst, plate_dst):
     )
 
     plate_tris = []
-    # Refined 2-step rounded top perimeter bevel (~R1.0 look: 0.45mm horizontal x 0.50mm vertical, support-free!)
+    # Smooth 4-step ~2x larger rounded top perimeter bevel (0.85mm horizontal x 0.95mm vertical, 41.5°..58° support-free!)
     # Keep the left mating edge & 1.0mm interlocking tongue (X <= 9.60) completely un-beveled so it locks tightly!
     def is_plate_left_mating(p0, p1):
         return p0[0] <= 9.60 and p1[0] <= 9.60
 
     p_b0 = plate_outer_2d
-    p_b1 = ensure_ccw(offset_polygon_selective(p_b0, 0.18, is_plate_left_mating))
-    p_b2 = ensure_ccw(offset_polygon_selective(p_b0, 0.45, is_plate_left_mating))
-
-    y_top = SHELF_Y_TOP                  # -6.45 (flat build-plate face)
-    y_b1  = round(SHELF_Y_TOP + 0.25, 4) # -6.20
-    y_b0  = round(SHELF_Y_TOP + 0.50, 4) # -5.95 (joins vertical outer wall)
+    plate_bevel_steps = [
+        (0.85, 0.00),  # flat build-plate face Y = -6.45
+        (0.59, 0.23),  # 41.5° crisp bed-facing chamfer
+        (0.35, 0.47),  # 45.0°
+        (0.15, 0.71),  # 50.2°
+        (0.00, 0.95),  # 58.0° smooth blend into vertical outer wall
+    ]
+    plate_rings_2d = [
+        p_b0 if d == 0.0 else ensure_ccw(offset_polygon_selective(p_b0, d, is_plate_left_mating))
+        for d, _ in plate_bevel_steps
+    ]
+    p_top_in = plate_rings_2d[0]
 
     n_pl = len(p_b0)
-    r_top = [(p[0], y_top, p[1]) for p in p_b2]
-    r_m1  = [(p[0], y_b1,  p[1]) for p in p_b1]
-    r_m0  = [(p[0], y_b0,  p[1]) for p in p_b0]
+    plate_rings_3d = [
+        [(p[0], round(SHELF_Y_TOP + dy, 4), p[1]) for p in poly]
+        for poly, (_, dy) in zip(plate_rings_2d, plate_bevel_steps)
+    ]
     r_bot = [(p[0], SHELF_Y_BOT, p[1]) for p in p_b0]
 
     def stitch_plate_rings(rA, rB):
@@ -1263,12 +1270,12 @@ def build_split_base(src_path, frame_dst, plate_dst):
             plate_tris.append((rA[i], rB[j], rA[j]))
             plate_tris.append((rA[i], rB[i], rB[j]))
 
-    stitch_plate_rings(r_top, r_m1)  # Top bevel step 1 (45° bed-facing)
-    stitch_plate_rings(r_m1,  r_m0)  # Top bevel step 2 (54° smooth blend into side wall)
-    stitch_plate_rings(r_m0,  r_bot) # Lower vertical outer wall
+    for k in range(len(plate_rings_3d) - 1):
+        stitch_plate_rings(plate_rings_3d[k], plate_rings_3d[k + 1])
+    stitch_plate_rings(plate_rings_3d[-1], r_bot)  # Lower vertical outer wall
 
     # 100% SEAMLESS flat top face (Y = -6.45) with chamfered keyhole entry + detent arc slot
-    for p1, p2, p3 in triangulate_poly_with_holes(p_b2, [keyhole_top_poly, slot_poly]):
+    for p1, p2, p3 in triangulate_poly_with_holes(p_top_in, [keyhole_top_poly, slot_poly]):
         emit_xz_tri(plate_tris, p1, p2, p3, SHELF_Y_TOP, normal_minus_y=True)
     # Bottom face (Y = -3.45) with cutouts for track, arc slot, AND the 2 underside tenons!
     for p1, p2, p3 in triangulate_poly_with_holes(plate_outer_2d, [track_poly, slot_notched_poly] + tenons_2d):
@@ -1379,13 +1386,34 @@ def build_lever(dst_path):
 
     poly_outer = ensure_ccw([uv_to_xz(u, v) for u, v in uv_pts])
 
-    top_ch = 0.55
-    bot_ch_mid_d = 0.30
-    bot_ch_in_d  = 0.75
+    # Smooth ~2x larger perimeter rounding on Lever:
+    #   - Top (bed-facing Z=0): 4-step support-free progressive R (1.10mm horiz x 1.18mm vert, 42°..54°)
+    #   - Bottom (top-facing during print): 5-step true circular quarter-round R=1.45mm (leaves 1.07..1.57mm side wall)
+    top_steps = [
+        (1.10, 0.00),
+        (0.79, 0.28),
+        (0.50, 0.57),
+        (0.23, 0.87),
+        (0.00, 1.18),
+    ]
+    bot_r = 1.45
+    n_bot_steps = 5
+    bot_steps = [
+        (round(bot_r * (1.0 - math.cos(math.pi * 0.5 * k / n_bot_steps)), 4),
+         round(bot_r * (1.0 - math.sin(math.pi * 0.5 * k / n_bot_steps)), 4))
+        for k in range(n_bot_steps + 1)
+    ]
 
-    poly_top_in  = ensure_ccw(offset_polygon_inward(poly_outer, top_ch))
-    poly_bot_mid = ensure_ccw(offset_polygon_inward(poly_outer, bot_ch_mid_d))
-    poly_bot_in  = ensure_ccw(offset_polygon_inward(poly_outer, bot_ch_in_d))
+    top_polys = [
+        poly_outer if d == 0.0 else ensure_ccw(offset_polygon_inward(poly_outer, d))
+        for d, _ in top_steps
+    ]
+    bot_polys = [
+        poly_outer if d == 0.0 else ensure_ccw(offset_polygon_inward(poly_outer, d))
+        for d, _ in bot_steps
+    ]
+    poly_top_in = top_polys[0]
+    poly_bot_in = bot_polys[-1]
 
     def y_bot_at(x, z):
         r = math.hypot(x - PIVOT_X, z - PIVOT_Z)
@@ -1394,21 +1422,14 @@ def build_lever(dst_path):
         return round(LEVER_Y_BOT - 0.50 * s, 4)
 
     n_p = len(poly_outer)
-    ring_ti, ring_to, ring_bo, ring_bm, ring_bi = [], [], [], [], []
-    for i in range(n_p):
-        ox, oz = poly_outer[i]
-        tix, tiz = poly_top_in[i]
-        bmx, bmz = poly_bot_mid[i]
-        bix, biz = poly_bot_in[i]
-        yb_o = y_bot_at(ox, oz)
-        yb_m = y_bot_at(bmx, bmz)
-        yb_i = y_bot_at(bix, biz)
-
-        ring_ti.append((tix, LEVER_Y_TOP, tiz))
-        ring_to.append((ox,  round(LEVER_Y_TOP + top_ch, 4), oz))
-        ring_bo.append((ox,  round(yb_o - 0.75, 4), oz))
-        ring_bm.append((bmx, round(yb_m - 0.30, 4), bmz))
-        ring_bi.append((bix, yb_i, biz))
+    top_rings_3d = [
+        [(poly[i][0], round(LEVER_Y_TOP + dy, 4), poly[i][1]) for i in range(n_p)]
+        for poly, (_, dy) in zip(top_polys, top_steps)
+    ]
+    bot_rings_3d = [
+        [(poly[i][0], round(y_bot_at(poly[i][0], poly[i][1]) - dy_above, 4), poly[i][1]) for i in range(n_p)]
+        for poly, (_, dy_above) in zip(bot_polys, bot_steps)
+    ]
 
     def stitch_rings(rA, rB):
         for i in range(n_p):
@@ -1416,10 +1437,9 @@ def build_lever(dst_path):
             tris.append((rA[i], rB[j], rA[j]))
             tris.append((rA[i], rB[i], rB[j]))
 
-    stitch_rings(ring_ti, ring_to)
-    stitch_rings(ring_to, ring_bo)
-    stitch_rings(ring_bo, ring_bm)
-    stitch_rings(ring_bm, ring_bi)
+    all_rings = top_rings_3d + bot_rings_3d
+    for k in range(len(all_rings) - 1):
+        stitch_rings(all_rings[k], all_rings[k + 1])
 
     # 100% flat top face (normal -Y)
     for p1, p2, p3 in ear_clip_ccw(poly_top_in):

@@ -1,71 +1,126 @@
 #!/usr/bin/env python3
 """
-Build a single PrusaSlicer 3MF project (thumbrest_mk4_pla.3mf) containing all 4
-print-oriented STL parts with per-object settings, and slice it into a single
-Prusa MK4 PLA G-code file (thumbrest_mk4_pla.gcode).
+Build PrusaSlicer 3MF projects and slice them into Prusa MK4 PLA G-code files
+inside the gcode/ directory:
+  1. gcode/thumbrest_mk4_pla.gcode                  (all 4 parts; also saves thumbrest_mk4_pla.3mf)
+  2. gcode/thumbrest_mk4_pla_plate_lever_plug.gcode (3 parts: Base B + Lever + Lock Plug)
+  3. gcode/thumbrest_base_frame_mk4_pla.gcode       (Base A only, centered on MK4 bed)
+  4. gcode/thumbrest_base_plate_mk4_pla.gcode       (Base B only, centered on MK4 bed)
+  5. gcode/thumbrest_lever_mk4_pla.gcode            (Lever only, centered on MK4 bed)
+  6. gcode/thumbrest_lock_plug_mk4_pla.gcode        (Lock Plug only, centered on MK4 bed)
 
 Per-object overrides:
   - thumbrest_base_frame.stl : no supports (clean 1.6mm pocket bridges), no brim
   - thumbrest_base_plate.stl : no supports (100% support-free), no brim
-  - thumbrest_lever.stl      : snug supports ONLY (for the 2 horizontal bayonet lugs), no brim
-  - thumbrest_lock_plug.stl  : no supports, 4.0mm outer brim (0.15mm separation)
+  - thumbrest_lever.stl      : snug supports ONLY (for the 2 horizontal bayonet lugs;
+                               support_material_threshold=30 keeps the 42..54 deg
+                               bed-facing R bevel support-free), no brim
+  - thumbrest_lock_plug.stl  : no supports, no brim (low-profile 2.9mm tall, 20mm/s 1st layer)
 """
 
 import os
 import struct
 import subprocess
 import sys
+import tempfile
 import zipfile
 from datetime import date
 
-PARTS = [
+GCODE_DIR = 'gcode'
+BED_CENTER = (125.0, 105.0, 0.0)
+
+LEVER_OVERRIDES = {
+    'support_material': '1',
+    'support_material_auto': '1',
+    'support_material_threshold': '30',
+    'support_material_buildplate_only': '0',
+    'support_material_style': 'snug',
+    'support_material_contact_distance': '0.2',
+    'support_material_interface_layers': '3',
+    'dont_support_bridges': '1',
+    'brim_width': '0',
+    'brim_type': 'no_brim',
+}
+
+NO_SUPPORT_OVERRIDES = {
+    'support_material': '0',
+    'brim_width': '0',
+    'brim_type': 'no_brim',
+}
+
+PARTS_ALL = [
     {
         'id': 1,
         'file': 'thumbrest_base_frame.stl',
         'pos': (125.0, 126.0, 0.0),
-        'overrides': {
-            'support_material': '0',
-            'brim_width': '0',
-            'brim_type': 'no_brim',
-        },
+        'overrides': NO_SUPPORT_OVERRIDES,
     },
     {
         'id': 2,
         'file': 'thumbrest_base_plate.stl',
         'pos': (142.0, 100.0, 0.0),
-        'overrides': {
-            'support_material': '0',
-            'brim_width': '0',
-            'brim_type': 'no_brim',
-        },
+        'overrides': NO_SUPPORT_OVERRIDES,
     },
     {
         'id': 3,
         'file': 'thumbrest_lever.stl',
         'pos': (96.0, 96.0, 0.0),
-        'overrides': {
-            'support_material': '1',
-            'support_material_auto': '1',
-            'support_material_buildplate_only': '0',
-            'support_material_style': 'snug',
-            'support_material_contact_distance': '0.2',
-            'support_material_interface_layers': '3',
-            'dont_support_bridges': '1',
-            'brim_width': '0',
-            'brim_type': 'no_brim',
-        },
+        'overrides': LEVER_OVERRIDES,
     },
     {
         'id': 4,
         'file': 'thumbrest_lock_plug.stl',
-        'pos': (125.0, 78.0, 0.0),
-        'overrides': {
-            'support_material': '0',
-            'brim_width': '4',
-            'brim_type': 'outer_only',
-            'brim_separation': '0.15',
-        },
+        'pos': (125.0, 82.0, 0.0),
+        'overrides': NO_SUPPORT_OVERRIDES,
     },
+]
+
+PARTS_PLATE_LEVER_PLUG = [
+    {
+        'id': 1,
+        'file': 'thumbrest_base_plate.stl',
+        'pos': (146.0, 105.0, 0.0),
+        'overrides': NO_SUPPORT_OVERRIDES,
+    },
+    {
+        'id': 2,
+        'file': 'thumbrest_lever.stl',
+        'pos': (101.0, 101.0, 0.0),
+        'overrides': LEVER_OVERRIDES,
+    },
+    {
+        'id': 3,
+        'file': 'thumbrest_lock_plug.stl',
+        'pos': (119.5, 92.0, 0.0),
+        'overrides': NO_SUPPORT_OVERRIDES,
+    },
+]
+
+SINGLE_PARTS = [
+    (
+        'thumbrest_base_frame.stl',
+        'thumbrest_base_frame_mk4_pla.gcode',
+        NO_SUPPORT_OVERRIDES,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base A Frame)',
+    ),
+    (
+        'thumbrest_base_plate.stl',
+        'thumbrest_base_plate_mk4_pla.gcode',
+        NO_SUPPORT_OVERRIDES,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base B Plate)',
+    ),
+    (
+        'thumbrest_lever.stl',
+        'thumbrest_lever_mk4_pla.gcode',
+        LEVER_OVERRIDES,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Lever)',
+    ),
+    (
+        'thumbrest_lock_plug.stl',
+        'thumbrest_lock_plug_mk4_pla.gcode',
+        NO_SUPPORT_OVERRIDES,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Lock Plug)',
+    ),
 ]
 
 
@@ -92,13 +147,13 @@ def read_stl_indexed(path):
     return verts, tris
 
 
-def build_3mf(out_3mf, ini_path):
+def build_3mf(out_3mf, ini_path, parts, title):
     today = date.today().isoformat()
     obj_xml_parts = []
     build_items = []
     pe_model_objs = []
 
-    for part in PARTS:
+    for part in parts:
         verts, tris = read_stl_indexed(part['file'])
         oid = part['id']
         tx, ty, tz = part['pos']
@@ -157,7 +212,7 @@ def build_3mf(out_3mf, ini_path):
         'xmlns="http://schemas.microsoft.com/3dmanufacturing/core/2015/02" '
         'xmlns:slic3rpe="http://schemas.slic3r.org/3mf/2017/06">\n'
         ' <metadata name="slic3rpe:Version3mf">1</metadata>\n'
-        ' <metadata name="Title">Leica M10/M11 Folding Thumbrest (MK4 PLA)</metadata>\n'
+        f' <metadata name="Title">{title}</metadata>\n'
         f' <metadata name="CreationDate">{today}</metadata>\n'
         f' <metadata name="ModificationDate">{today}</metadata>\n'
         ' <metadata name="Application">PrusaSlicer-2.7.2</metadata>\n'
@@ -189,31 +244,80 @@ def build_3mf(out_3mf, ini_path):
     print(f"Built {out_3mf} ({os.path.getsize(out_3mf)//1024} KB)")
 
 
+def slice_bundle(ini_path, out_3mf, out_gcode, parts, title):
+    os.makedirs(os.path.dirname(out_gcode) or '.', exist_ok=True)
+    tmp_path = None
+    if out_3mf is None:
+        fd, tmp_path = tempfile.mkstemp(suffix='.3mf')
+        os.close(fd)
+        target_3mf = tmp_path
+    else:
+        target_3mf = out_3mf
+
+    try:
+        build_3mf(target_3mf, ini_path, parts, title)
+        cmd = [
+            'prusa-slicer',
+            '--export-gcode',
+            '--dont-arrange',
+            '--load', ini_path,
+            '--output', out_gcode,
+            target_3mf,
+        ]
+        print('Running:', ' '.join(cmd))
+        res = subprocess.run(cmd, capture_output=True, text=True)
+        if res.stdout:
+            print(res.stdout)
+        if res.stderr:
+            print(res.stderr, file=sys.stderr)
+        if res.returncode != 0:
+            sys.exit(res.returncode)
+        print(f"Generated {out_gcode} ({os.path.getsize(out_gcode)//1024} KB)")
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            os.remove(tmp_path)
+
+
 def main():
     ini_path = 'mk4_pla.ini'
-    out_3mf = 'thumbrest_mk4_pla.3mf'
-    out_gcode = 'thumbrest_mk4_pla.gcode'
+    os.makedirs(GCODE_DIR, exist_ok=True)
 
-    build_3mf(out_3mf, ini_path)
+    # 1. All 4 parts bundled (also refreshes thumbrest_mk4_pla.3mf)
+    slice_bundle(
+        ini_path,
+        'thumbrest_mk4_pla.3mf',
+        os.path.join(GCODE_DIR, 'thumbrest_mk4_pla.gcode'),
+        PARTS_ALL,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - All 4 Parts)',
+    )
 
-    cmd = [
-        'prusa-slicer',
-        '--export-gcode',
-        '--dont-arrange',
-        '--load', ini_path,
-        '--output', out_gcode,
-        out_3mf,
-    ]
-    print('Running:', ' '.join(cmd))
-    res = subprocess.run(cmd, capture_output=True, text=True)
-    if res.stdout:
-        print(res.stdout)
-    if res.stderr:
-        print(res.stderr, file=sys.stderr)
-    if res.returncode != 0:
-        sys.exit(res.returncode)
-    print(f"Generated {out_gcode} ({os.path.getsize(out_gcode)//1024} KB)")
+    # 2. 3-part reprint bundle (Base B + Lever + Lock Plug)
+    slice_bundle(
+        ini_path,
+        None,
+        os.path.join(GCODE_DIR, 'thumbrest_mk4_pla_plate_lever_plug.gcode'),
+        PARTS_PLATE_LEVER_PLUG,
+        'Leica M10/M11 Folding Thumbrest (MK4 PLA - Base B + Lever + Lock Plug)',
+    )
+
+    # 3. Individual single-part G-code files (each centered on the MK4 bed)
+    for stl_file, gcode_name, overrides, title in SINGLE_PARTS:
+        part = [{
+            'id': 1,
+            'file': stl_file,
+            'pos': BED_CENTER,
+            'overrides': overrides,
+        }]
+        slice_bundle(
+            ini_path,
+            None,
+            os.path.join(GCODE_DIR, gcode_name),
+            part,
+            title,
+        )
 
 
 if __name__ == '__main__':
     main()
+
+
