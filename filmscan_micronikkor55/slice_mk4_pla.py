@@ -265,34 +265,45 @@ def slice_3mf(in_3mf, ini_path, out_gcode, extra_args=None):
 
 
 def main():
-    os.makedirs(GCODE_DIR, exist_ok=True)
-    ini_path = 'mk4_pla.ini'
-    out_3mf = 'filmscan_micronikkor55_mk4_pla.3mf'
+    import argparse
+    parser = argparse.ArgumentParser(description='Slice filmscan_micronikkor55 for Prusa MK4')
+    parser.add_argument('--ini', default='mk4_pla.ini', help='PrusaSlicer INI profile')
+    parser.add_argument('--out-dir', default=GCODE_DIR, help='Output directory for G-code files')
+    parser.add_argument('--suffix', default='mk4_pla', help='Filename suffix before .gcode')
+    parser.add_argument('--out-3mf', default='filmscan_micronikkor55_mk4_pla.3mf', help='Output 3MF path (or empty for temp)')
+    args = parser.parse_args()
+
+    os.makedirs(args.out_dir, exist_ok=True)
+    ini_path = args.ini
+    tmp_all_3mf = not bool(args.out_3mf)
+    out_3mf = args.out_3mf or os.path.join(args.out_dir, '_tmp_all.3mf')
 
     # 1. All-in-one plate (7 parts, 0.12 mm)
-    print("Building all-in-one 3MF and G-code (0.12 mm)...")
+    print(f"Building all-in-one 3MF and G-code (0.12 mm, {ini_path})...")
     build_3mf(
         PARTS,
         out_3mf,
         ini_path,
-        '35mm Film Digitize Adapter for Micro-Nikkor 55mm (Split Holder1, MK4 PLA)',
+        f'35mm Film Digitize Adapter for Micro-Nikkor 55mm ({args.suffix})',
         center_single=False,
     )
-    slice_3mf(out_3mf, ini_path, os.path.join(GCODE_DIR, 'all_parts_mk4_pla.gcode'))
+    slice_3mf(out_3mf, ini_path, os.path.join(args.out_dir, f'all_parts_{args.suffix}.gcode'))
+    if tmp_all_3mf and os.path.exists(out_3mf):
+        os.remove(out_3mf)
 
     # 2. Individual per-part MK4-optimized G-code files
-    print("Building per-part MK4-optimized G-code files...")
-    tmp_3mf = os.path.join(GCODE_DIR, '_tmp_single.3mf')
+    print(f"Building per-part MK4-optimized G-code files ({ini_path})...")
+    tmp_3mf = os.path.join(args.out_dir, '_tmp_single.3mf')
     for part in PARTS:
         base = os.path.splitext(part['file'])[0]
         lh = part['single_layer_height']
-        out_g = os.path.join(GCODE_DIR, f'{base}_mk4_pla.gcode')
-        build_3mf([part], tmp_3mf, ini_path, f'{base} (MK4 PLA)', center_single=True)
+        out_g = os.path.join(args.out_dir, f'{base}_{args.suffix}.gcode')
+        build_3mf([part], tmp_3mf, ini_path, f'{base} ({args.suffix})', center_single=True)
         slice_3mf(tmp_3mf, ini_path, out_g, extra_args=[f'--layer-height={lh}'])
     if os.path.exists(tmp_3mf):
         os.remove(tmp_3mf)
 
-    print("All G-code files generated in gcode/.")
+    print(f"All G-code files generated in {args.out_dir}/.")
 
 
 if __name__ == '__main__':
