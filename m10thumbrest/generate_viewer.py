@@ -3,8 +3,9 @@
 
 import base64
 import struct
+from build_thumbrest import from_print_pose_v, from_print_pose_n
 
-def stl_to_b64_floats(path):
+def stl_to_b64_floats(path, part):
     with open(path, 'rb') as f:
         raw = f.read()
     count = struct.unpack('<I', raw[80:84])[0]
@@ -12,15 +13,19 @@ def stl_to_b64_floats(path):
     for i in range(count):
         off = 84 + i * 50
         nx, ny, nz, x1, y1, z1, x2, y2, z2, x3, y3, z3 = struct.unpack('<12f', raw[off:off+48])
-        buf.extend(struct.pack('<6f', nx, ny, nz, x1, y1, z1))
-        buf.extend(struct.pack('<6f', nx, ny, nz, x2, y2, z2))
-        buf.extend(struct.pack('<6f', nx, ny, nz, x3, y3, z3))
+        anx, any_, anz = from_print_pose_n(part, (nx, ny, nz))
+        ax1, ay1, az1 = from_print_pose_v(part, (x1, y1, z1))
+        ax2, ay2, az2 = from_print_pose_v(part, (x2, y2, z2))
+        ax3, ay3, az3 = from_print_pose_v(part, (x3, y3, z3))
+        buf.extend(struct.pack('<6f', anx, any_, anz, ax1, ay1, az1))
+        buf.extend(struct.pack('<6f', anx, any_, anz, ax2, ay2, az2))
+        buf.extend(struct.pack('<6f', anx, any_, anz, ax3, ay3, az3))
     return base64.b64encode(buf).decode('ascii'), base64.b64encode(raw).decode('ascii'), count
 
-frame_vbo, frame_stl, frame_n = stl_to_b64_floats('thumbrest_base_frame.stl')
-plate_vbo, plate_stl, plate_n = stl_to_b64_floats('thumbrest_base_plate.stl')
-lever_vbo, lever_stl, lever_n = stl_to_b64_floats('thumbrest_lever.stl')
-plug_vbo, plug_stl, plug_n = stl_to_b64_floats('thumbrest_lock_plug.stl')
+frame_vbo, frame_stl, frame_n = stl_to_b64_floats('thumbrest_base_frame.stl', 'frame')
+plate_vbo, plate_stl, plate_n = stl_to_b64_floats('thumbrest_base_plate.stl', 'plate')
+lever_vbo, lever_stl, lever_n = stl_to_b64_floats('thumbrest_lever.stl', 'lever')
+plug_vbo, plug_stl, plug_n = stl_to_b64_floats('thumbrest_lock_plug.stl', 'plug')
 
 html = f'''<!DOCTYPE html>
 <html lang="ja">

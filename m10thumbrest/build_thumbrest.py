@@ -105,6 +105,53 @@ def write_stl(path, tris, header_text=b"Thumbrest CAD"):
             f.write(struct.pack('<12fH', nx, ny, nz, *v1, *v2, *v3, 0))
 
 
+# Rigid, orientation-preserving (det=+1) transforms between assembly coords (-Y up)
+# and 3D-print Z-up coords (recommended bottom face flat on Z=0, XY centered at origin).
+def to_print_pose_v(part, v):
+    x, y, z = v
+    if part == 'frame':
+        # Rear face Z=-0.50 on build plate (Z=0), hotshoe pointing +Z
+        return (round(x - 18.25, 4), round(y + 2.50, 4), round(z + 0.50, 4))
+    elif part == 'plate':
+        # Seamless flat top Y=SHELF_Y_TOP (-6.45) on build plate (Z=0), tenons pointing +Z
+        return (round(x - 30.30, 4), round(9.12 - z, 4), round(y - SHELF_Y_TOP, 4))
+    elif part == 'lever':
+        # Flat top Y=LEVER_Y_TOP (-10.80) on build plate (Z=0), shaft/lugs/pin pointing +Z
+        return (round(x - 28.75, 4), round(13.80 - z, 4), round(y - LEVER_Y_TOP, 4))
+    elif part == 'plug':
+        # Wider keyed bottom Y=PLUG_Y_BOT (-3.50) on build plate (Z=0), narrow upper arc pointing +Z
+        return (round(x - 32.15, 4), round(z - 11.15, 4), round(PLUG_Y_BOT - y, 4))
+    raise ValueError(f"Unknown part: {part}")
+
+
+def from_print_pose_v(part, v):
+    X, Y, Z = v
+    if part == 'frame':
+        return (X + 18.25, Y - 2.50, Z - 0.50)
+    elif part == 'plate':
+        return (X + 30.30, Z + SHELF_Y_TOP, 9.12 - Y)
+    elif part == 'lever':
+        return (X + 28.75, Z + LEVER_Y_TOP, 13.80 - Y)
+    elif part == 'plug':
+        return (X + 32.15, PLUG_Y_BOT - Z, Y + 11.15)
+    raise ValueError(f"Unknown part: {part}")
+
+
+def from_print_pose_n(part, n):
+    nx, ny, nz = n
+    if part == 'frame':
+        return (nx, ny, nz)
+    elif part == 'plate' or part == 'lever':
+        return (nx, nz, -ny)
+    elif part == 'plug':
+        return (nx, -nz, ny)
+    raise ValueError(f"Unknown part: {part}")
+
+
+def to_print_pose_tris(part, tris):
+    return [(to_print_pose_v(part, v1), to_print_pose_v(part, v2), to_print_pose_v(part, v3)) for v1, v2, v3 in tris]
+
+
 def round2(p):
     return (round(p[0], 4), round(p[1], 4))
 
@@ -949,7 +996,7 @@ def build_split_base(src_path, frame_dst, plate_dst):
         frame_tris, mid_in=0.22, full_in=0.45, z_mid=Z_REAR_MID, z_full=Z_REAR,
         is_fixed_edge=is_mating_edge
     )
-    write_stl(frame_dst, frame_tris, b"Thumbrest Base Part A - Frame (R2 Hotshoe + Raised Shoulder + R2.5 Fillet)")
+    write_stl(frame_dst, to_print_pose_tris('frame', frame_tris), b"Thumbrest Base Part A - Frame (Print-Ready Z=0 Rear Down)")
 
     # ---------- PART B: Seamless Flush-Rear 3.00mm Top Plate + 2.40mm Deep Underside Tenons ----------
     raw_warped = [(warp_shelf_lobe(v1), warp_shelf_lobe(v2), warp_shelf_lobe(v3)) for v1, v2, v3 in raw_orig]
@@ -1073,7 +1120,7 @@ def build_split_base(src_path, frame_dst, plate_dst):
         emit_xz_tri(plate_tris, notch_in[k], notch_out[k], notch_out[k + 1], NOTCH_Y, normal_minus_y=False)
         emit_xz_tri(plate_tris, notch_in[k], notch_out[k + 1], notch_in[k + 1], NOTCH_Y, normal_minus_y=False)
 
-    write_stl(plate_dst, plate_tris, b"Thumbrest Base Part B - Reinforced 3.0mm Top Plate + Deep Keys")
+    write_stl(plate_dst, to_print_pose_tris('plate', plate_tris), b"Thumbrest Base Part B - Plate (Print-Ready Z=0 Top Down)")
     return frame_tris, plate_tris
 
 
@@ -1250,7 +1297,7 @@ def build_lever(dst_path):
     for i in range(24):
         emit_xz_tri(tris, (pin_cx, pin_cz), pin_poly[i], pin_poly[(i+1)%24], PIN_Y_BOT, normal_minus_y=False)
 
-    write_stl(dst_path, tris, b"Thumbrest Flat-Top Bayonet-Lock Lever (Watertight)")
+    write_stl(dst_path, to_print_pose_tris('lever', tris), b"Thumbrest Lever (Print-Ready Z=0 Flat Top Down)")
     return tris
 
 
@@ -1285,7 +1332,7 @@ def build_lock_plug(dst_path):
     for p1, p2, p3 in ear_clip_ccw(plug_lower):
         emit_xz_tri(tris, p1, p2, p3, PLUG_Y_BOT, normal_minus_y=False)
 
-    write_stl(dst_path, tris, b"Thumbrest 3-Axis Keyed Glue-In Lock Plug (Watertight)")
+    write_stl(dst_path, to_print_pose_tris('plug', tris), b"Thumbrest Lock Plug (Print-Ready Z=0 Keyed Bottom Down)")
     return tris
 
 

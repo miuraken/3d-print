@@ -10,14 +10,16 @@
 
 ## 2. ファイル構成
 
-### 主要スクリプト・ビューワー
+### 主要スクリプト・ビューワー・スライス関連
 | ファイル | 役割 |
 |---|---|
-| `build_thumbrest.py` | 全 STL をパラメトリック生成し、マニフォールド検証（`check_manifold`）を実行するメインスクリプト |
-| `generate_viewer.py` | 生成した STL を Base64/バイナリ配列として埋め込んだ単体 WebGL2 ビューワー（`index.html` と `thumbrest.html` の両方を同一内容で出力）を生成 |
+| `build_thumbrest.py` | 全 STL をパラメトリック生成（印刷用 4 STL は回転不要な `Z = 0` 下面直置き姿勢で出力）し、マニフォールド検証（`check_manifold`）を実行するメインスクリプト |
+| `generate_viewer.py` | 印刷姿勢の 4 STL を組立座標へ逆変換して WebGL2 ビューワー（`index.html` と `thumbrest.html`）を生成。ダウンロードボタンからは印刷姿勢の STL をそのまま取得可能 |
+| `slice_mk4_pla.py` / `mk4_pla.ini` | 4 パーツを 1 枚のビルドプレートに配置し、オブジェクト別設定付き `thumbrest_mk4_pla.3mf` と Prusa MK4 PLA 用 1 ファイル `thumbrest_mk4_pla.gcode` を生成 |
+| `thumbrest_mk4_pla.3mf` / `thumbrest_mk4_pla.gcode` | Prusa MK4 + PLA 向け（ベッド `60℃`、ノズル `220℃`、通常ファン `75〜80%`＋動的 `100%`、`100% rectilinear`、レバー爪のみ `snug` サポート、ロックプラグのみ `4 mm` ブリム）のプロジェクト＆実印刷用 G-code |
 | `thumbrest.html` / `index.html` | ブラウザで開くだけで動作する 3D 可動ビューワー（XYZ 軸ラベル、`-26°〜103°` レバースライダー、分解表示、X-Ray 透過、ロックプラグ ON/OFF、各 STL ダウンロードボタン付き）。**ユーザーが主に閲覧しているのは `thumbrest.html`** |
 
-### 出力 STL（現行・印刷用 4 パーツ）
+### 出力 STL（現行・印刷用 4 パーツ：すべて `Z = 0` 印刷姿勢で出力済み）
 | ファイル | パーツ名 | 三角形数 | 体積 |
 |---|---|---|---|
 | `thumbrest_base_frame.stl` | **ベースA**（ホットシュー＋背面フレーム） | 718 | 2,370.4 mm³ |
