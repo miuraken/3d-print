@@ -369,6 +369,7 @@ html = f'''<!DOCTYPE html>
         <li><span>組込角度 / 可動域</span><span>-26°組込 / 0°〜103° (221°〜324°)</span></li>
         <li><span>軸 / 平行キー爪</span><span>Φ4.5(根元45°補強) / 幅2.0×厚1.30mm</span></li>
         <li><span>ストッパー円弧溝</span><span>R5.95 × W2.4mm (Φ2.2mmピン)</span></li>
+        <li><span>両端クリック機構</span><span>対称板バネデテント (0°/103°無負荷)</span></li>
         <li><span>接着ロックパーツ</span><span>3軸キー段付き (高2.9mm・195°〜199.5°)</span></li>
       </ul>
       <div class="legend">

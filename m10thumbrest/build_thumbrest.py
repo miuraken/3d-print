@@ -207,10 +207,161 @@ def make_parallel_keyhole_poly(cx, cz, r_bore, r_outer, angles_deg, half_w, n_ar
     return ensure_ccw(clean)
 
 
-def make_arc_slot_with_notch(cx, cz, r_mid, half_w, a0, a1, notch_i0, notch_i1, r_notch_out, n_arc=32, n_cap=10):
+def fillet_corner_2d(p_prev, p_curr, p_next, radius, n_arc=8):
+    """Replace a sharp 2D corner p_curr with a tangent circular fillet arc."""
+    v1x, v1z = p_prev[0] - p_curr[0], p_prev[1] - p_curr[1]
+    v2x, v2z = p_next[0] - p_curr[0], p_next[1] - p_curr[1]
+    l1, l2 = math.hypot(v1x, v1z), math.hypot(v2x, v2z)
+    u1x, u1z = v1x / l1, v1z / l1
+    u2x, u2z = v2x / l2, v2z / l2
+    dot = max(-0.999, min(0.999, u1x * u2x + u1z * u2z))
+    half_ang = math.acos(dot) * 0.5
+    t_dist = min(radius / math.tan(half_ang), l1 * 0.48, l2 * 0.48)
+    r_eff = t_dist * math.tan(half_ang)
+    t1 = (p_curr[0] + u1x * t_dist, p_curr[1] + u1z * t_dist)
+    t2 = (p_curr[0] + u2x * t_dist, p_curr[1] + u2z * t_dist)
+    bx, bz = u1x + u2x, u1z + u2z
+    bl = math.hypot(bx, bz) or 1.0
+    c_dist = r_eff / math.sin(half_ang)
+    fcx, fcz = p_curr[0] + (bx / bl) * c_dist, p_curr[1] + (bz / bl) * c_dist
+    a1 = math.atan2(t1[1] - fcz, t1[0] - fcx)
+    a2 = math.atan2(t2[1] - fcz, t2[0] - fcx)
+    da = (a2 - a1 + math.pi) % (2.0 * math.pi) - math.pi
+    return [
+        round2((fcx + r_eff * math.cos(a1 + da * k / n_arc),
+                fcz + r_eff * math.sin(a1 + da * k / n_arc)))
+        for k in range(n_arc + 1)
+    ]
+
+
+def build_detent_outer_segment(cx, cz, r_out):
+    """
+    Build mirror-symmetric twin compliant cantilever leaf springs supported by a
+    WIDE SOLID center anchor bridge (~3.8mm wide between rounded slit roots)
+    and smooth R0.70/R0.80 filleted opening shoulders (zero sharp corners!).
+      - Beam thickness = 0.80mm (2 crisp Arachne perimeters @ 0.40mm)
+      - Relief slit width = 0.85mm, Z_min = 3.29mm (+0.29mm clear of Base A Z=3.00 glue seat!)
+      - Raised-cosine cam bumps at 233.0° & 312.0° (h=0.30mm -> r=6.85mm, throat=2.10mm for Φ2.20 pin)
+      - Zero spring deflection (+0.10mm clearance) at 0° (221°) & 103° (324°) rest stops -> zero PLA creep!
+    """
+    a_mid = 272.5
+    beam_t = 0.80     # 2 crisp continuous Arachne perimeters (~0.40mm each)
+    slit_w = 0.85     # clean open relief slit (never fuses @ 0.4mm nozzle)
+    bump_h = 0.30     # r_peak=6.85mm -> throat=2.10mm for Φ2.20 pin (δ=0.10..0.20mm, strain ~1.05% nominal)
+    a_open = 221.5    # smooth R-filleted opening shoulder just past 221° rest stop
+    a_tip  = 230.0
+    a_bump = 233.0
+    bump_half = 4.5
+    a_root = 259.5    # leaves a sturdy ~3.8mm wide solid center anchor bridge between the two slit roots
+    r_root = 9.05     # Z_min=3.29mm -> strictly clear in front of Base A Z=3.00 glue seat!
+
+    def beam_r(u):
+        r0 = r_out + beam_t * 0.5
+        if u <= 0.12:
+            return r0
+        s = (u - 0.12) / 0.88
+        s = s * s * (3.0 - 2.0 * s)
+        return r0 + (r_root - r0) * s
+
+    def mirror_pt(p):
+        dx, dz = p[0] - cx, p[1] - cz
+        a = math.radians(a_mid)
+        ux, uz = math.cos(a), math.sin(a)
+        dot = dx * ux + dz * uz
+        return round2((cx + 2.0 * dot * ux - dx, cz + 2.0 * dot * uz - dz))
+
+    n_seg = 28
+    c_pts = []
+    degs = []
+    for i in range(n_seg + 1):
+        u = i / n_seg
+        deg = a_tip + (a_root - a_tip) * u
+        r = beam_r(u)
+        rad = math.radians(deg)
+        c_pts.append((cx + r * math.cos(rad), cz + r * math.sin(rad)))
+        degs.append(deg)
+
+    n_out = []
+    for i in range(n_seg + 1):
+        p_prev = c_pts[max(0, i - 1)]
+        p_next = c_pts[min(n_seg, i + 1)]
+        tx, tz = p_next[0] - p_prev[0], p_next[1] - p_prev[1]
+        tl = math.hypot(tx, tz) or 1.0
+        tx, tz = tx / tl, tz / tl
+        nx, nz = tz, -tx
+        if nx * (c_pts[i][0] - cx) + nz * (c_pts[i][1] - cz) < 0.0:
+            nx, nz = -nx, -nz
+        n_out.append((nx, nz))
+
+    f_pts, b_pts, s_pts = [], [], []
+    for i in range(n_seg + 1):
+        nx, nz = n_out[i]
+        d = degs[i]
+        bh = 0.0
+        if abs(d - a_bump) < bump_half:
+            bh = bump_h * 0.5 * (1.0 + math.cos(math.pi * (d - a_bump) / bump_half))
+        f_pts.append(round2((c_pts[i][0] - (beam_t * 0.5 + bh) * nx, c_pts[i][1] - (beam_t * 0.5 + bh) * nz)))
+        b_pts.append(round2((c_pts[i][0] + (beam_t * 0.5) * nx, c_pts[i][1] + (beam_t * 0.5) * nz)))
+        s_pts.append(round2((c_pts[i][0] + (beam_t * 0.5 + slit_w) * nx, c_pts[i][1] + (beam_t * 0.5 + slit_w) * nz)))
+
+    # Rounded semicircular relief root connecting s_pts[-1] -> b_pts[-1]
+    rcx = 0.5 * (s_pts[-1][0] + b_pts[-1][0])
+    rcz = 0.5 * (s_pts[-1][1] + b_pts[-1][1])
+    rr  = 0.5 * math.hypot(s_pts[-1][0] - b_pts[-1][0], s_pts[-1][1] - b_pts[-1][1])
+    a_sn = math.atan2(s_pts[-1][1] - rcz, s_pts[-1][0] - rcx)
+    tx_n, tz_n = c_pts[-1][0] - c_pts[-2][0], c_pts[-1][1] - c_pts[-2][1]
+    mid_r = (rcx + rr * math.cos(a_sn + math.pi * 0.5), rcz + rr * math.sin(a_sn + math.pi * 0.5))
+    sgn_r = 1.0 if ((mid_r[0] - rcx) * tx_n + (mid_r[1] - rcz) * tz_n) > 0.0 else -1.0
+    root_arc = [
+        round2((rcx + rr * math.cos(a_sn + sgn_r * math.pi * k / 6),
+                rcz + rr * math.sin(a_sn + sgn_r * math.pi * k / 6)))
+        for k in range(1, 6)
+    ]
+
+    # Rounded semicircular free tip connecting b_pts[0] -> f_pts[0]
+    tcx = 0.5 * (b_pts[0][0] + f_pts[0][0])
+    tcz = 0.5 * (b_pts[0][1] + f_pts[0][1])
+    tr  = 0.5 * math.hypot(b_pts[0][0] - f_pts[0][0], b_pts[0][1] - f_pts[0][1])
+    a_b0 = math.atan2(b_pts[0][1] - tcz, b_pts[0][0] - tcx)
+    tx_0, tz_0 = c_pts[1][0] - c_pts[0][0], c_pts[1][1] - c_pts[0][1]
+    mid_t = (tcx + tr * math.cos(a_b0 + math.pi * 0.5), tcz + tr * math.sin(a_b0 + math.pi * 0.5))
+    sgn_t = 1.0 if ((mid_t[0] - tcx) * (-tx_0) + (mid_t[1] - tcz) * (-tz_0)) > 0.0 else -1.0
+    tip_arc = [
+        round2((tcx + tr * math.cos(a_b0 + sgn_t * math.pi * k / 6),
+                tcz + tr * math.sin(a_b0 + sgn_t * math.pi * k / 6)))
+        for k in range(1, 6)
+    ]
+
+    # Smooth R-filleted opening corners (R=0.70mm inner shoulder + R=0.80mm outer bay corner)
+    p_pre  = (cx + r_out * math.cos(math.radians(a_open - 6.0)), cz + r_out * math.sin(math.radians(a_open - 6.0)))
+    p_open = (cx + r_out * math.cos(math.radians(a_open)),       cz + r_out * math.sin(math.radians(a_open)))
+    p_out  = (cx + (r_out + beam_t + slit_w) * math.cos(math.radians(a_open)),
+              cz + (r_out + beam_t + slit_w) * math.sin(math.radians(a_open)))
+    fil1 = fillet_corner_2d(p_pre, p_open, p_out, radius=0.70, n_arc=8)
+    fil2 = fillet_corner_2d(p_open, p_out, s_pts[0], radius=0.80, n_arc=8)
+
+    # Smooth solid inner arch joining left & right springs across the wide center anchor
+    a_f1 = math.degrees(math.atan2(f_pts[-1][1] - cz, f_pts[-1][0] - cx)) % 360.0
+    r_f1 = math.hypot(f_pts[-1][0] - cx, f_pts[-1][1] - cz)
+    a_f2 = 2.0 * a_mid - a_f1
+    inner_bridge_arc = []
+    for k in range(1, 12):
+        t = k / 12.0
+        ang = a_f1 + (a_f2 - a_f1) * t
+        r_arch = r_f1 - 0.38 * (math.sin(math.pi * t) ** 2)
+        inner_bridge_arc.append(round2((cx + r_arch * math.cos(math.radians(ang)),
+                                        cz + r_arch * math.sin(math.radians(ang)))))
+
+    branch1 = fil1 + fil2 + s_pts + root_arc + list(reversed(b_pts)) + tip_arc + f_pts
+    branch2 = [mirror_pt(p) for p in reversed(branch1)]
+    a_start_deg = math.degrees(math.atan2(fil1[0][1] - cz, fil1[0][0] - cx)) % 360.0
+    return branch1 + inner_bridge_arc + branch2, a_start_deg, 2.0 * a_mid - a_start_deg
+
+
+def make_arc_slot_with_notch(cx, cz, r_mid, half_w, a0, a1, notch_i0, notch_i1, r_notch_out, n_arc=32, n_cap=10, with_detents=False):
     """
     Build two topology-matched CCW polygons for the arc slot:
-      - plain_poly:   smooth arc slot (outer radius r_mid + half_w)
+      - plain_poly:   smooth arc slot (outer radius r_mid + half_w), optionally with twin compliant detents
       - notched_poly: identical everywhere except between outer-arc indices [notch_i0..notch_i1],
                       where it steps radially outward to r_notch_out to form a positive locating pocket.
     Also returns (inner_arc_pts, outer_arc_pts) for stitching the horizontal step ceiling at Y=NOTCH_Y.
@@ -220,8 +371,18 @@ def make_arc_slot_with_notch(cx, cz, r_mid, half_w, a0, a1, notch_i0, notch_i1, 
     step_inner = []
     step_outer = []
 
+    detent_pts, det_a0_deg, det_a1_deg = (build_detent_outer_segment(cx, cz, r_mid + half_w) if with_detents else (None, 999.0, -999.0))
+    detent_emitted = False
+
     for i in range(n_arc + 1):
         a = a0 + (a1 - a0) * i / n_arc
+        a_deg = math.degrees(a)
+        if with_detents and det_a0_deg <= a_deg <= det_a1_deg:
+            if not detent_emitted:
+                outer_plain.extend(detent_pts)
+                outer_notched.extend(detent_pts)
+                detent_emitted = True
+            continue
         p_in = round2((cx + (r_mid + half_w) * math.cos(a), cz + (r_mid + half_w) * math.sin(a)))
         outer_plain.append(p_in)
         if i == notch_i0:
@@ -257,8 +418,17 @@ def make_arc_slot_with_notch(cx, cz, r_mid, half_w, a0, a1, notch_i0, notch_i1, 
         ca = a0 + math.pi + math.pi * i / n_cap
         tail.append(round2((c0x + half_w * math.cos(ca), c0z + half_w * math.sin(ca))))
 
-    plain_poly = ensure_ccw(outer_plain + tail)
-    notched_poly = ensure_ccw(outer_notched + tail)
+    def dedup(pts):
+        res = []
+        for p in pts:
+            if not res or math.hypot(p[0] - res[-1][0], p[1] - res[-1][1]) > 1e-3:
+                res.append(p)
+        if len(res) > 1 and math.hypot(res[0][0] - res[-1][0], res[0][1] - res[-1][1]) < 1e-3:
+            res.pop()
+        return ensure_ccw(res)
+
+    plain_poly = dedup(outer_plain + tail)
+    notched_poly = dedup(outer_notched + tail)
     return plain_poly, notched_poly, step_inner, step_outer
 
 
@@ -701,14 +871,14 @@ def build_modified_base(src_path, dst_path):
     # Locating notch on bottom half (Y=-4.95..-3.45) at indices 1..6 (195.90°..200.38°, r_out=8.00mm)
     slot_poly, slot_notched_poly, notch_in, notch_out = make_arc_slot_with_notch(
         PIVOT_X, PIVOT_Z, ARC_R, ARC_HALF_W, ARC_A_ASSY, ARC_A1,
-        notch_i0=1, notch_i1=6, r_notch_out=NOTCH_R_OUT, n_arc=144, n_cap=10
+        notch_i0=1, notch_i1=6, r_notch_out=NOTCH_R_OUT, n_arc=144, n_cap=10, with_detents=True
     )
 
-    # Top face (Y=SHELF_Y_TOP): chamfered keyhole entry + smooth arc slot (195°..324°)
+    # Top face (Y=SHELF_Y_TOP): chamfered keyhole entry + detent arc slot
     for p1, p2, p3 in triangulate_poly_with_holes(top_outer_2d, [keyhole_top_poly, slot_poly]):
         emit_xz_tri(kept, p1, p2, p3, SHELF_Y_TOP, normal_minus_y=True)
 
-    # Bottom face (Y=SHELF_Y_BOT): circular bayonet track (r=3.45) + notched arc slot (with locating pocket)
+    # Bottom face (Y=SHELF_Y_BOT): circular bayonet track (r=3.45) + notched detent arc slot
     for p1, p2, p3 in triangulate_poly_with_holes(bot_outer_2d, [track_poly, slot_notched_poly]):
         emit_xz_tri(kept, p1, p2, p3, SHELF_Y_BOT, normal_minus_y=False)
 
@@ -723,7 +893,7 @@ def build_modified_base(src_path, dst_path):
     # Recessed circular bayonet track wall (WEB_Y_BOT to SHELF_Y_BOT)
     add_y_wall(kept, track_poly, WEB_Y_BOT, SHELF_Y_BOT, inward=True)
 
-    # Stepped arc slot walls: upper (SHELF_Y_TOP..NOTCH_Y smooth), step ceiling (NOTCH_Y), lower (NOTCH_Y..SHELF_Y_BOT notched)
+    # Stepped arc slot walls
     add_y_wall(kept, slot_poly, SHELF_Y_TOP, NOTCH_Y, inward=True)
     add_y_wall(kept, slot_notched_poly, NOTCH_Y, SHELF_Y_BOT, inward=True)
     for k in range(len(notch_in) - 1):
@@ -1064,7 +1234,7 @@ def build_split_base(src_path, frame_dst, plate_dst):
     track_poly       = make_circle_poly(PIVOT_X, PIVOT_Z, TRACK_R, 48)
     slot_poly, slot_notched_poly, notch_in, notch_out = make_arc_slot_with_notch(
         PIVOT_X, PIVOT_Z, ARC_R, ARC_HALF_W, ARC_A_ASSY, ARC_A1,
-        notch_i0=1, notch_i1=6, r_notch_out=NOTCH_R_OUT, n_arc=144, n_cap=10
+        notch_i0=1, notch_i1=6, r_notch_out=NOTCH_R_OUT, n_arc=144, n_cap=10, with_detents=True
     )
 
     plate_tris = []
@@ -1097,7 +1267,7 @@ def build_split_base(src_path, frame_dst, plate_dst):
     stitch_plate_rings(r_m1,  r_m0)  # Top bevel step 2 (54° smooth blend into side wall)
     stitch_plate_rings(r_m0,  r_bot) # Lower vertical outer wall
 
-    # 100% SEAMLESS flat top face (Y = -6.45) with chamfered keyhole entry + arc slot
+    # 100% SEAMLESS flat top face (Y = -6.45) with chamfered keyhole entry + detent arc slot
     for p1, p2, p3 in triangulate_poly_with_holes(p_b2, [keyhole_top_poly, slot_poly]):
         emit_xz_tri(plate_tris, p1, p2, p3, SHELF_Y_TOP, normal_minus_y=True)
     # Bottom face (Y = -3.45) with cutouts for track, arc slot, AND the 2 underside tenons!
